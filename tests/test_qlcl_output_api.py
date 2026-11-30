@@ -4,6 +4,8 @@ from pathlib import Path
 from datetime import date
 from unittest.mock import patch
 
+from datetime import datetime
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -29,22 +31,42 @@ class QLCLOutputApiTests(unittest.TestCase):
 
     def test_returns_cluster6_output_for_all_qc_tables(self):
         with patch('app.tv._tv1_qc_filter', return_value=(104, None)) as qc_filter, \
-                patch('app.tv._output_kcs', return_value={'Qty': 182, 'Def': 3}) as kcs:
+                patch('app.tv._output_kcs', return_value={'Qty': 182, 'Def': 3}) as kcs, \
+                patch.object(qlcl_output_api, 'slot_output', return_value=[{'slot': 1, 'qty': 182}]) as slots:
             response = self.get()
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {
             'mono': MONO, 'date': '2026-11-26', 'qty': 182, 'defective_qty': 3, 'seq_no': 104, 'st_no': None,
+            'slots': [{'slot': 1, 'qty': 182}],
         })
+        slots.assert_called_once_with(MONO, date(2026, 11, 26), (104, None))
         qc_filter.assert_called_once_with(MONO)
         # Một ngày, cùng bước cụm 6, StNo=None → cộng mọi bàn QC (như TV-1).
         kcs.assert_called_once_with(MONO, date(2026, 11, 26), date(2026, 11, 26), (104, None))
 
     def test_plan_without_qc_step_returns_zero(self):
         with patch('app.tv._tv1_qc_filter', return_value=(None, None)), \
-                patch('app.tv._output_kcs') as kcs:
+                patch('app.tv._output_kcs') as kcs, patch('app.tv.db.query') as query:
             response = self.get()
         self.assertEqual(response.json()['qty'], 0)
+        query.assert_not_called()
         kcs.assert_not_called()
+
+    def test_slot_output_buckets_by_begin_time(self):
+        rows = [{'BeginTime': datetime(2026, 11, 26, h, m), 'Qty': q}
+                for h, m, q in ((7, 40, 10), (9, 29, 5), (9, 30, 20), (12, 0, 7), (16, 30, 3), (18, 0, 2))]
+        with patch('app.tv.db.query', return_value=rows) as query:
+            slots = qlcl_output_api.slot_output(MONO, date(2026, 11, 26), (104, None))
+        self.assertEqual([s['qty'] for s in slots], [15, 20, 7, 0, 5])
+        sql, params = query.call_args[0]
+        self.assertNotIn('StNo', sql)  # StNo=None → mọi bàn QC, như TV-1
+        self.assertEqual(params, [MONO, 104, date(2026, 11, 26)])
+
+    def test_slot_output_without_qc_step_is_zero(self):
+        with patch('app.tv.db.query') as query:
+            slots = qlcl_output_api.slot_output(MONO, date(2026, 11, 26), (None, None))
+        self.assertEqual([s['qty'] for s in slots], [0] * 5)
+        query.assert_not_called()
 
     def test_requires_matching_key(self):
         with patch('app.tv._tv1_qc_filter') as qc_filter:
