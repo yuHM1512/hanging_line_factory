@@ -56,7 +56,7 @@ Server XN3    ─┘        │  POST /api/hanging-output/push  (X-API-Key)
    # Đơn vị của server này — mỗi máy 1 giá trị (đã có sẵn nếu đang sync QLCL)
    APP_UNIT=XN2                          # XN1-V1 / XN2 / XN3
 
-   B8_COMPARE_API_URL=http://<IP-general-dept>:8012
+   B8_COMPARE_API_URL=https://tonghop.hachibavn.com   # hoặc http://<IP-general-dept>:8012 trong LAN
    B8_COMPARE_API_KEY=<trùng HANGING_OUTPUT_API_KEY ở bước A>
    B8_COMPARE_SYNC_ENABLED=true
    B8_COMPARE_SYNC_INTERVAL_MINUTES=30

@@ -11,7 +11,7 @@ Mỗi lần đẩy gửi trọn 1 khoảng ngày; bên nhận thay thế toàn b
 nên số sửa muộn trên MES (trong cửa sổ lookback) cũng được cập nhật.
 
 .env:
-    B8_COMPARE_API_URL=http://172.16.3.158:8012
+    B8_COMPARE_API_URL=https://tonghop.hachibavn.com   (hoặc http://<IP>:8012 trong LAN)
     B8_COMPARE_API_KEY=<trùng HANGING_OUTPUT_API_KEY bên general-dept>
     B8_COMPARE_SYNC_ENABLED=true
     B8_COMPARE_SYNC_INTERVAL_MINUTES=30
@@ -31,6 +31,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from . import auth, db, tv
+from .admin import QLCL_USER_AGENT
 from .settings import APP_UNIT
 
 logger = logging.getLogger(__name__)
@@ -120,6 +121,9 @@ def _post(payload: dict) -> dict:
         f"{API_URL}{PUSH_PATH}", data=json.dumps(payload).encode(), method="POST",
     )
     req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json")
+    # Cloudflare chặn User-Agent mặc định "Python-urllib" (lỗi 403/1010) — dùng chung UA trình duyệt với QLCL
+    req.add_header("User-Agent", QLCL_USER_AGENT)
     if API_KEY:
         req.add_header("X-API-Key", API_KEY)
     with urllib.request.urlopen(req, timeout=60) as resp:
