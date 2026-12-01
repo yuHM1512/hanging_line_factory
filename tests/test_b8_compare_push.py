@@ -96,6 +96,13 @@ class B8ComparePushTests(unittest.TestCase):
         self.assertIn("Mozilla/5.0", req.get_header("User-agent"))
         self.assertEqual(req.get_header("X-api-key"), "k")
 
+    def test_api_url_ignores_trailing_note_in_env(self):
+        import importlib, os
+        with patch.dict(os.environ, {"B8_COMPARE_API_URL": "https://tonghop.example/   (hoặc http://<IP>:8012 trong LAN)"}):
+            mod = importlib.reload(push)
+            self.assertEqual(mod.API_URL, "https://tonghop.example")
+        importlib.reload(push)
+
 
 if __name__ == "__main__":
     unittest.main()

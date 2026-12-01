@@ -11,7 +11,8 @@ Mỗi lần đẩy gửi trọn 1 khoảng ngày; bên nhận thay thế toàn b
 nên số sửa muộn trên MES (trong cửa sổ lookback) cũng được cập nhật.
 
 .env:
-    B8_COMPARE_API_URL=https://tonghop.hachibavn.com   (hoặc http://<IP>:8012 trong LAN)
+    B8_COMPARE_API_URL=https://tonghop.hachibavn.com
+    (trong LAN có thể dùng http://<IP>:8012 — chỉ ghi URL, không ghi chú cùng dòng)
     B8_COMPARE_API_KEY=<trùng HANGING_OUTPUT_API_KEY bên general-dept>
     B8_COMPARE_SYNC_ENABLED=true
     B8_COMPARE_SYNC_INTERVAL_MINUTES=30
@@ -36,7 +37,8 @@ from .settings import APP_UNIT
 
 logger = logging.getLogger(__name__)
 
-API_URL = os.getenv("B8_COMPARE_API_URL", "").strip().rstrip("/")
+# Chỉ lấy phần URL đầu tiên: tránh .env bị dán kèm ghi chú cùng dòng (vd "https://x   (hoặc ...)")
+API_URL = (os.getenv("B8_COMPARE_API_URL", "").split() or [""])[0].rstrip("/")
 API_KEY = os.getenv("B8_COMPARE_API_KEY", "").strip()
 SYNC_ENABLED = os.getenv("B8_COMPARE_SYNC_ENABLED", "false").lower() in ("1", "true", "yes")
 SYNC_INTERVAL_MINUTES = max(5, int(os.getenv("B8_COMPARE_SYNC_INTERVAL_MINUTES", "30")))
