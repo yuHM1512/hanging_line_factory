@@ -77,6 +77,25 @@ class B8ComparePushTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual(len(result["errors"]), 1)
 
+    def test_post_sends_browser_user_agent_and_key(self):
+        captured = {}
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b'{"status": "ok"}'
+
+        def fake_urlopen(req, timeout=None):
+            captured["req"] = req
+            return Resp()
+
+        with patch.object(push, "API_URL", "https://tonghop.example"), patch.object(push, "API_KEY", "k"),              patch.object(push.urllib.request, "urlopen", side_effect=fake_urlopen):
+            push._post({"don_vi": "XN2"})
+        req = captured["req"]
+        self.assertEqual(req.full_url, "https://tonghop.example/api/hanging-output/push")
+        self.assertIn("Mozilla/5.0", req.get_header("User-agent"))
+        self.assertEqual(req.get_header("X-api-key"), "k")
+
 
 if __name__ == "__main__":
     unittest.main()
