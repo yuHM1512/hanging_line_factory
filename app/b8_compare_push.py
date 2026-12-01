@@ -2,8 +2,10 @@
 để so với Bravo8. Độc lập với QLCL.
 
 Mỗi dòng: MONo + mã hàng + tổ (gán trong app.tPlanMaster) + ngày SX + sản lượng.
-Sản lượng = cùng công thức TV-1 (bước cuối cụm 6, mọi bàn QC; fallback StRole=13),
-chỉ lấy MONo có trong tPlanMaster (MONo con/bán thành phẩm không được đẩy).
+Sản lượng = công thức TV-1 (bước cuối cụm 6, mọi bàn QC; fallback StRole=13).
+Nếu TV-1 ra 0 mà MES vẫn có SP ra chuyền (IsOutput=1) trong ngày — vd cụm 6 cấu hình trỏ
+nhầm bước — thì lấy số SP IsOutput=1. Kiểm chứng trên dữ liệu thật XN2/XN3 T11-2026.
+Chỉ lấy MONo có trong tPlanMaster (MONo con/bán thành phẩm không được đẩy).
 
 Mỗi lần đẩy gửi trọn 1 khoảng ngày; bên nhận thay thế toàn bộ dữ liệu của XN trong khoảng đó,
 nên số sửa muộn trên MES (trong cửa sổ lookback) cũng được cập nhật.
@@ -46,6 +48,21 @@ _last_result: dict[str, Any] = {"status": "idle"}
 _running = False
 
 
+def _isoutput_qty(mono: str, the_date: date) -> int:
+    """Số SP (ProInfo_guid) có IsOutput=1 trong ngày — dự phòng khi TV-1 ra 0."""
+    rows = db.query(
+        """
+        SELECT COUNT(DISTINCT rw.ProInfo_guid) AS Qty
+        FROM {MES_DB}.dbo.tRecentWork rw
+        WHERE rw.MONo = ? AND rw.ShtDate = ?
+          AND rw.IsOutput = 1 AND rw.ProInfo_guid IS NOT NULL
+          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
+        """,
+        (mono, the_date),
+    )
+    return int(rows[0]["Qty"] or 0) if rows else 0
+
+
 def collect_rows(date_from: date, date_to: date) -> list[dict]:
     """Sản lượng ngày × MONo cho các MONo trong tPlanMaster có hoạt động MES trong khoảng."""
     plans = db.query(
@@ -78,19 +95,19 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
     rows: list[dict] = []
     for mono, days in pairs.items():
         qc_filter = tv._tv1_qc_filter(mono)
-        if qc_filter[0] is None:
-            continue
         plan = plan_map[mono]
         for d in sorted(set(days)):
-            kcs = tv._output_kcs(mono, d, d, qc_filter)
-            if not kcs["Qty"] and not kcs["Def"]:
+            kcs = (tv._output_kcs(mono, d, d, qc_filter) if qc_filter[0] is not None
+                   else {"Qty": 0, "Def": 0})
+            qty = int(kcs["Qty"]) or _isoutput_qty(mono, d)
+            if not qty and not kcs["Def"]:
                 continue
             rows.append({
                 "mono": mono,
                 "style_no": str(plan.get("StyleNo") or "").strip(),
                 "line_no": plan.get("LineNoOut"),
                 "ngay_sx": d.isoformat(),
-                "qty": int(kcs["Qty"]),
+                "qty": qty,
                 "defective_qty": int(kcs["Def"]),
             })
     return rows

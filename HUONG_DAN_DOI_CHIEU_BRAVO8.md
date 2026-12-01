@@ -18,6 +18,7 @@ Server XN3    ─┘        │  POST /api/hanging-output/push  (X-API-Key)
 
 - **Dữ liệu gửi đi:** mỗi dòng là 1 MONo × 1 ngày, gồm mã hàng và tổ (lấy từ `tPlanMaster.StyleNo` / `LineNo`) và sản lượng.
 - **Cách tính sản lượng:** giống TV-1, tức là bước cuối của cụm 6 và cộng mọi bàn QC. Nếu MONo chưa cấu hình cụm 6 thì dùng trạm StRole=13.
+  Nếu cách này ra 0 trong khi MES vẫn có sản phẩm ra chuyền (`IsOutput=1`), ví dụ do cụm 6 cấu hình trỏ nhầm bước, thì lấy số sản phẩm `IsOutput=1`.
   MONo con (bán thành phẩm, không có trong `tPlanMaster`) **không** được gửi.
 - **Lịch gửi:** cứ 30 phút gửi lại 7 ngày gần nhất. Bên nhận **thay toàn bộ** dữ liệu của XN đó trong khoảng ngày được gửi,
   nên các số sửa muộn trên MES cũng được cập nhật.

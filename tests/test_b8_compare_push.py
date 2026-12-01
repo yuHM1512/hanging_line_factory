@@ -24,6 +24,7 @@ def fake_kcs(mono, d_from, d_to, qc_filter):
 
 
 class B8ComparePushTests(unittest.TestCase):
+    @patch.object(push, "_isoutput_qty", return_value=0)
     @patch.object(push.tv, "_output_kcs", side_effect=fake_kcs)
     @patch.object(push.tv, "_tv1_qc_filter", return_value=(10, None))
     @patch.object(push.db, "query", side_effect=fake_query)
@@ -33,6 +34,23 @@ class B8ComparePushTests(unittest.TestCase):
             sorted((r["mono"], r["ngay_sx"], r["qty"], r["line_no"], r["style_no"]) for r in rows),
             [("#352847", "2026-08-10", 168, 3, "352847"), ("#382621", "2026-08-10", 617, 1, "382621")],
         )
+
+    @patch.object(push.tv, "_output_kcs", return_value={"Qty": 0, "Def": 0})
+    @patch.object(push.tv, "_tv1_qc_filter", return_value=("103", None))
+    @patch.object(push.db, "query", side_effect=fake_query)
+    def test_falls_back_to_isoutput_when_tv1_is_zero(self, *_):
+        # vd XN3 PL-26-307236-SS27-01: cụm 6 ra 0 cả tháng, IsOutput 634-780/ngày
+        with patch.object(push, "_isoutput_qty", side_effect=lambda m, d: 634 if m == "#382621" else 0):
+            rows = push.collect_rows(date(2026, 8, 10), date(2026, 8, 11))
+        self.assertEqual([(r["mono"], r["qty"]) for r in rows], [("#382621", 634)])
+
+    @patch.object(push, "_isoutput_qty", return_value=55)
+    @patch.object(push.tv, "_tv1_qc_filter", return_value=(None, None))
+    @patch.object(push.db, "query", side_effect=fake_query)
+    def test_no_qc_step_still_uses_isoutput(self, *_):
+        rows = push.collect_rows(date(2026, 8, 10), date(2026, 8, 10))
+        # fake_query trả 3 cặp (MONo mẹ, ngày) -> cả 3 dùng IsOutput
+        self.assertEqual(sorted(r["qty"] for r in rows), [55, 55, 55])
 
     def test_push_range_chunks_by_week_and_sends_unit(self):
         sent = []
