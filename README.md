@@ -32,18 +32,9 @@ App chỉ chạy port **8016**. Đừng chạy bản sao trên port khác.
 
 | Endpoint | Mô tả |
 |---|---|
-| `GET /` | Dashboard HTML |
+| `GET /` | Chuyển hướng tới trang chủ theo vai trò (hoặc /login) |
 | `GET /api/health` | Kiểm tra kết nối DB |
-| `GET /api/filters/lines` | Danh sách tổ vật lý (LineNo) |
-| `GET /api/filters/plans?from&to[&line]` | Danh sách MO trong khoảng |
-| `GET /api/filters/bounds` | min/max ngày có dữ liệu |
-| `GET /api/summary?from&to[&line]` | KPI tổng hợp |
-| `GET /api/output/by-day?from&to[&line]` | Sản lượng / ngày × tổ |
-| `GET /api/output/by-hour?from&to[&line]` | Throughput theo giờ |
-| `GET /api/output/by-line?from&to` | Phân bố theo tổ |
-| `GET /api/output/by-plan?from&to[&line]` | Plan × Tổ × Màu × Cỡ (khớp Excel) |
-| `GET /api/workers?from&to[&line]` | Năng suất công nhân × Số trạm |
-| `GET /api/stations/final?from&to` | Trạm chốt sản lượng (StRole=13) |
+| `GET /quality` | Dashboard lỗi QC chuyền treo (chỉ admin) |
 
 ## Dashboard chuyền bệt
 

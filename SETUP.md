@@ -141,7 +141,6 @@ hanging_data/
 │   ├── admin.py            # Routes /admin/* (demand, plan, sam, user, cluster, holiday)
 │   ├── entry.py            # Routes /entry/* (tổ trưởng nhập liệu)
 │   ├── tv.py               # Routes /tv/* (TV hiển thị)
-│   ├── queries.py          # SQL templates đọc data MES
 │   ├── db.py               # Connection helper (đọc env)
 │   ├── __init__.py         # Load .env via python-dotenv
 │   └── migrations/         # 7 file SQL, idempotent

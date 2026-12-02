@@ -22,17 +22,17 @@ app/
   main.py        — FastAPI instance, routers, auto-sync thread
   db.py          — pyodbc connection helper, query(), _expand()
   auth.py        — cookie auth, require_user / require_admin
-  queries.py     — SQL query templates (dashboard data)
+  quality_dashboard.py — /quality: dashboard lỗi QC (admin)
   admin.py       — Admin router: kế hoạch, user, QLCL sync (~60KB)
   tv.py          — TV router: TV-1/2/4 dashboards (~42KB)
   entry.py       — Entry router: nhập liệu tổ trưởng
   migrations/    — SQL migration files (001→010)
 templates/
   base.html      — base layout
-  index.html     — Dashboard chính
   login.html
   admin/         — Admin pages
   entry/         — Entry pages
+  quality/       — trang /quality
   tv/            — TV-1, TV-2, TV-4, setup pages
 static/          — CSS, JS, assets
 scripts/         — apply_migrations.py, create_app_db.py, seed_curve.py
@@ -90,17 +90,6 @@ Connection dùng Windows Authentication (Trusted_Connection=yes), **không có u
 
 ---
 
-## CTE chuẩn — NormalizedWork
-
-Mọi query phân tích dùng CTE `NormalizedWork` (định nghĩa trong `queries.py`). CTE này:
-- Join `tRecentWork` + `tStation` để lấy `StRole`
-- Parse `logical_line_no` từ `MONo` theo pattern `LINE {n}`
-- Parse `plan_key` từ `MONo` (phần sau dấu `#`)
-
-**Khi thêm query mới: tái sử dụng `NORMALIZED_WORK_CTE` + `_base_where()` trong `queries.py` thay vì viết lại CTE.**
-
----
-
 ## Parse MONo → Tổ
 
 `MONo` trong MES có thể có 2 dạng:
@@ -113,7 +102,7 @@ Mọi query phân tích dùng CTE `NormalizedWork` (định nghĩa trong `querie
 | Mới — với # | `#D093-6` | 6 |
 | Mới — lần 2 | `376556-5-2` | 5 |
 
-Hàm `admin.parse_mono(mono)` xử lý cả hai format. Trong SQL, `NORMALIZED_WORK_CTE` dùng `PATINDEX('%LINE%')` để extract logical_line_no.
+Hàm `admin.parse_mono(mono)` xử lý cả hai format.
 
 ---
 
@@ -162,30 +151,13 @@ Redirect: nếu đã login → role_home, chưa login → `/login`
 - Thời gian làm việc: 492 phút/ngày (8h12m, đã trừ break)
 - 5 slot: 07:30-09:30, 09:30-11:30, 12:30-14:30, 14:30-16:30, Sau 16:30
 
-### Dashboard chính → `/dashboard`
-- API endpoints `/api/*` trong main.py
-- Filter: date range (from/to), line_no (optional), plan_key (optional)
+### `/quality` → quality_dashboard.py
+- Requires `Role == admin`
+- Dashboard lỗi QC: nguồn lỗi `tRecentFail`; mẫu số SP đạt = cùng trạm lấy sản lượng như TV-1 (`tv._tv1_qc_filter`, `QcOdr = 0`)
+- API: `GET /quality/api/filters`, `GET /quality/api/data?from&to&line_no&mono`
+- Mục tiêu tỉ lệ lỗi 5% (như TV-3), chỉ áp cho kế hoạch đã gắn Nhu cầu mẹ; màu đạt/vượt theo token TV (`static/css/tv/tokens.css`)
 
----
-
-## API Endpoints quan trọng
-
-```
-GET /api/health                   — DB ping
-GET /api/filters/lines            — Danh sách tổ: [{line_no: 1}, {line_no: 6}]
-GET /api/filters/plans?from&to    — MONo list trong khoảng
-GET /api/filters/bounds           — min/max ngày có dữ liệu
-GET /api/summary?from&to          — KPI: output, defect, lines, plans, days, workers
-GET /api/output/by-day            — Sản lượng theo ngày × tổ
-GET /api/output/by-hour           — Throughput theo giờ
-GET /api/output/by-slot           — Throughput theo 5 slot ca
-GET /api/output/by-line           — Phân bố theo tổ
-GET /api/output/by-plan           — Plan × Tổ × Màu × Cỡ
-GET /api/workers                  — Năng suất công nhân (MAX(qty_per_seq) per EmpID × StNo)
-GET /api/stations/final           — Trạm chốt sản lượng
-```
-
-**Lưu ý `worker_productivity`**: dùng `MAX(qty_per_seq)` chứ không `SUM` để tránh nhân bội khi 1 trạm có nhiều SeqNo gộp.
+Trang `/dashboard` cũ (cùng `queries.py`, `/api/summary`, `/api/output/*`...) đã bị xoá.
 
 ---
 
@@ -260,7 +232,6 @@ APP_UNIT=XN2                             # đơn vị xưởng này
 ### SQL
 - Dùng `{MES_DB}` sentinel thay vì hardcode DB name
 - Parameterised queries — không string interpolate user input
-- CTE pattern: `WITH NormalizedWork AS (...)` rồi query từ CTE
 
 ### JavaScript (frontend)
 - Vanilla JS, không framework
@@ -318,8 +289,7 @@ Thêm migration mới: tạo file `0NN_<tên>.sql`, chạy `.\run.ps1 -Migrate`.
 2. **Không ghi vào MES_DB** — đó là DB nguồn của hệ thống nhà máy.
 3. **Admin router** (`admin.py`) rất lớn (~1700 dòng) — khi sửa, chú ý không làm vỡ `_do_sync_to_qlcl()` vì auto-sync thread dùng trực tiếp hàm này.
 4. **TV pages** không có authentication — đừng đưa thông tin nhạy cảm lên TV endpoints.
-5. **list_lines()** hardcode `[1, 6]` — nếu xưởng thêm tổ mới phải sửa hàm này và regex parse trong CTE.
-6. **PLAN_CANDIDATE_START_DATE** trong admin.py hardcode `2026-04-18` — đây là ngày bắt đầu có dữ liệu thực tế của xưởng.
+5. **PLAN_CANDIDATE_START_DATE** trong admin.py hardcode `2026-04-18` — đây là ngày bắt đầu có dữ liệu thực tế của xưởng.
 
 ---
 

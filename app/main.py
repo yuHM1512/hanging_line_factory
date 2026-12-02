@@ -5,17 +5,15 @@ import logging
 import os
 import threading
 import time
-from datetime import date, timedelta
 from pathlib import Path
-from typing import Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import admin, auth, db, entry, queries, tv, flat_line, flat_sheet, hanging_sheet, qlcl_output_api, b8_compare_push, quality_dashboard
+from . import admin, auth, db, entry, tv, flat_line, flat_sheet, hanging_sheet, qlcl_output_api, b8_compare_push, quality_dashboard
 
 logger = logging.getLogger(__name__)
 
@@ -144,16 +142,6 @@ def startup_auto_sync() -> None:
                 logger.info("SAM auto-sync thread started (interval=%sm)", _SAM_SYNC_INTERVAL)
 
 
-def _default_range() -> tuple[date, date]:
-    bounds = queries.date_bounds()
-    if bounds.get("max_date"):
-        d_to = bounds["max_date"]
-        d_from = max(bounds["min_date"], d_to - timedelta(days=6))
-        return d_from, d_to
-    today = date.today()
-    return today - timedelta(days=6), today
-
-
 @app.get("/")
 def index(request: Request):
     user = auth.get_session_user(request)
@@ -162,127 +150,9 @@ def index(request: Request):
     return RedirectResponse("/login", status_code=303)
 
 
-@app.get("/dashboard")
-def dashboard(request: Request):
-    bounds = queries.date_bounds()
-    d_from, d_to = _default_range()
-    return templates.TemplateResponse(
-        "index.html",
-        {
-            "request": request,
-            "user": auth.get_session_user(request),
-            "min_date": bounds.get("min_date"),
-            "max_date": bounds.get("max_date"),
-            "default_from": d_from,
-            "default_to": d_to,
-        },
-    )
-
-
 @app.get("/api/health")
 def health():
     return db.ping()
-
-
-@app.get("/api/filters/lines")
-def api_lines():
-    return queries.list_lines()
-
-
-@app.get("/api/filters/plans")
-def api_plans(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return queries.list_plans(date_from, date_to, line)
-
-
-@app.get("/api/filters/bounds")
-def api_bounds():
-    return queries.date_bounds()
-
-
-@app.get("/api/summary")
-def api_summary(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return queries.kpi_summary(date_from, date_to, line, plan)
-
-
-@app.get("/api/output/by-day")
-def api_output_by_day(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return queries.output_by_day(date_from, date_to, line, plan)
-
-
-@app.get("/api/output/by-hour")
-def api_output_by_hour(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return queries.output_by_hour(date_from, date_to, line, plan)
-
-
-@app.get("/api/output/by-slot")
-def api_output_by_slot(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return {
-        "slots": [{"slot": s, "label": lbl} for s, lbl in queries.SHIFT_SLOTS],
-        "rows": queries.output_by_slot(date_from, date_to, line, plan),
-    }
-
-
-@app.get("/api/output/by-line")
-def api_output_by_line(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    plan: Optional[str] = None,
-):
-    return queries.output_by_line(date_from, date_to, plan)
-
-
-@app.get("/api/output/by-plan")
-def api_output_by_plan(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return queries.output_by_plan(date_from, date_to, line, plan)
-
-
-@app.get("/api/workers")
-def api_workers(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    line: Optional[int] = None,
-    plan: Optional[str] = None,
-):
-    return queries.worker_productivity(date_from, date_to, line, plan)
-
-
-@app.get("/api/stations/final")
-def api_final_stations(
-    date_from: date = Query(..., alias="from"),
-    date_to: date = Query(..., alias="to"),
-    plan: Optional[str] = None,
-):
-    return queries.final_stations(date_from, date_to, plan)
 
 
 @app.exception_handler(Exception)
