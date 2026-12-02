@@ -95,7 +95,10 @@ def _check_range(d_from: date, d_to: date) -> None:
 
 
 def _qc_filter(mono: str) -> tuple:
-    """(SeqNo, StNo) trạm sản lượng của MONo — giống TV-1, cache 5 phút."""
+    """(SeqNo, StNo) trạm sản lượng của MONo — giống TV-1, cache 5 phút.
+
+    StNo = None khi TV-1 cộng mọi trạm ở bước cuối cụm 6 (bàn QC song song).
+    """
     now = _time_mod.monotonic()
     hit = _QC_FILTER_CACHE.get(mono)
     if hit and now - hit[0] < _QC_FILTER_TTL_SEC:
@@ -141,7 +144,7 @@ def _scope_cte(plans: list[dict]) -> tuple[str, list[Any]]:
     values, params = [], []
     for p in plans:
         seq, stno = _qc_filter(p["MONo"])
-        values.append("(?, ?, ?)")
+        values.append("(?, ?, CAST(? AS int))")  # QcSt NULL = mọi trạm (TV-1 cụm 6)
         params += [p["MONo"], seq, stno]
     sql = ("Scope(MONo, QcSeq, QcSt) AS (SELECT * FROM (VALUES "
            + ", ".join(values) + ") v(MONo, QcSeq, QcSt))")
@@ -180,7 +183,7 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         JOIN {{MES_DB}}.dbo.tRecentWork rw
           ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
         JOIN {{MES_DB}}.dbo.tStation st
-          ON rw.Station_guid = st.guid AND st.StNo = s.QcSt
+          ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         LEFT JOIN (SELECT DISTINCT ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail
                    WHERE ProInfo_guid IS NOT NULL) fx
           ON fx.ProInfo_guid = rw.ProInfo_guid
@@ -203,7 +206,7 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         JOIN {{MES_DB}}.dbo.tRecentWork rw
           ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
         JOIN {{MES_DB}}.dbo.tStation st
-          ON rw.Station_guid = st.guid AND st.StNo = s.QcSt
+          ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         WHERE rw.QcOdr = 0
           AND rw.ProInfo_guid IN (SELECT f.ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail f
                                   WHERE f.MONo = s.MONo AND f.ShtDate BETWEEN ? AND ?)
@@ -220,7 +223,7 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         JOIN {{MES_DB}}.dbo.tRecentWork rw
           ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
         JOIN {{MES_DB}}.dbo.tStation st
-          ON rw.Station_guid = st.guid AND st.StNo = s.QcSt
+          ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         WHERE rw.QcOdr = 0
           AND rw.ShtDate BETWEEN ? AND ?
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
