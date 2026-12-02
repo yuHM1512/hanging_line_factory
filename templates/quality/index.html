@@ -1,0 +1,251 @@
+{% extends "admin/base.html" %}
+{% block title %}Chất lượng · Hanging Conveyor{% endblock %}
+{% block header_breadcrumb %}Chất lượng chuyền treo{% endblock %}
+{% block heading %}Chất lượng chuyền treo{% endblock %}
+{% block subheading %}Theo dõi tỉ lệ lỗi QC (MES tRecentFail) theo kế hoạch, điểm phát hiện, công đoạn và trạm máy.{% endblock %}
+
+{% block body %}
+<link rel="stylesheet" href="/static/css/quality.css?v=20261202j">
+<div class="quality-page" style="--q-sticky-top:64px">
+
+  <!-- ===== Thanh bộ lọc (sticky) ===== -->
+  <section class="q-filterbar">
+    <div class="q-filters">
+      <div class="q-fb-brand">
+        <span class="q-fb-ic"><span class="q-ms">tune</span></span>
+        <div><b>Bộ lọc</b><span>Phạm vi dữ liệu QC</span></div>
+      </div>
+      <div class="q-field">
+        <label for="q-from">Khoảng ngày</label>
+        <div class="q-control q-range">
+          <span class="q-ms">calendar_month</span>
+          <input type="date" id="q-from" data-q-from aria-label="Từ ngày">
+          <span class="q-ms q-arrow">arrow_forward</span>
+          <input type="date" id="q-to" data-q-to aria-label="Đến ngày">
+        </div>
+      </div>
+      <div class="q-field">
+        <label for="q-line">Tổ</label>
+        <div class="q-control"><span class="q-ms">groups</span><select id="q-line" data-q-line></select></div>
+      </div>
+      <div class="q-field">
+        <label>Kế hoạch</label>
+        <div class="q-combo" data-q-combo>
+          <button type="button" class="q-control q-combo-btn" data-q-combo-btn aria-haspopup="listbox" aria-expanded="false">
+            <span class="q-ms">search</span>
+            <span data-q-combo-label>Tất cả kế hoạch</span>
+            <span class="q-ms q-combo-caret">expand_more</span>
+          </button>
+          <div class="q-combo-pop" data-q-combo-pop hidden>
+            <input type="text" class="q-combo-search" placeholder="Tìm mã kế hoạch…" data-q-combo-search>
+            <ul class="q-combo-list" role="listbox" data-q-combo-list></ul>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="q-btn q-btn-go" data-q-apply><span class="q-ms">bar_chart</span>Xem</button>
+    </div>
+    <div class="q-fb-foot">
+      <div class="q-presets" data-q-presets>
+        <span class="q-presets-l">Nhanh:</span>
+        <button type="button" data-q-preset="7">7 ngày</button>
+        <button type="button" data-q-preset="30">30 ngày</button>
+        <button type="button" data-q-preset="month">Tháng này</button>
+        <button type="button" data-q-preset="prev">Tháng trước</button>
+      </div>
+      <div class="q-chips" data-q-chips></div>
+    </div>
+  </section>
+
+  <!-- ===== Tab ===== -->
+  <div class="q-seg" role="tablist">
+    <button type="button" class="q-on" data-q-tab="overview"><span class="q-ms">insights</span>Tổng quan</button>
+    <button type="button" data-q-tab="plan"><span class="q-ms">event_note</span>Theo kế hoạch</button>
+    <button type="button" data-q-tab="station"><span class="q-ms">precision_manufacturing</span>Công đoạn &amp; trạm</button>
+    <button type="button" data-q-tab="people"><span class="q-ms">badge</span>Công nhân &amp; QC</button>
+    <button type="button" data-q-tab="time"><span class="q-ms">schedule</span>Thời gian &amp; tồn</button>
+  </div>
+
+  <!-- ===== Trạng thái: loading ===== -->
+  <div class="q-state" data-q-state="loading" hidden>
+    <div class="q-stack">
+      <div class="q-kpis">
+        <div class="q-sk"><div class="q-sk-line" style="width:50%"></div><div class="q-sk-line" style="width:80%;height:26px"></div></div>
+        <div class="q-sk"><div class="q-sk-line" style="width:50%"></div><div class="q-sk-line" style="width:80%;height:26px"></div></div>
+        <div class="q-sk"><div class="q-sk-line" style="width:50%"></div><div class="q-sk-line" style="width:80%;height:26px"></div></div>
+        <div class="q-sk"><div class="q-sk-line" style="width:50%"></div><div class="q-sk-line" style="width:80%;height:26px"></div></div>
+        <div class="q-sk"><div class="q-sk-line" style="width:50%"></div><div class="q-sk-line" style="width:80%;height:26px"></div></div>
+      </div>
+      <div class="q-grid2">
+        <div class="q-sk" style="height:240px"><div class="q-sk-line" style="width:40%"></div></div>
+        <div class="q-sk" style="height:240px"><div class="q-sk-line" style="width:40%"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Trạng thái: error ===== -->
+  <div class="q-state" data-q-state="error" hidden>
+    <div class="q-empty q-err">
+      <div class="q-circ"><span class="q-ms">cloud_off</span></div>
+      <h3>Không tải được dữ liệu</h3>
+      <p>Máy chủ MES không phản hồi. Kiểm tra kết nối cơ sở dữ liệu và thử lại.</p>
+      <button type="button" class="q-btn" data-q-apply><span class="q-ms">refresh</span>Thử lại</button>
+    </div>
+  </div>
+
+  <!-- ===== Trạng thái: empty ===== -->
+  <div class="q-state" data-q-state="empty" hidden>
+    <div class="q-empty">
+      <div class="q-circ"><span class="q-ms">search_off</span></div>
+      <h3>Không có dữ liệu trong phạm vi này</h3>
+      <p>Chưa có bản ghi QC nào khớp bộ lọc hiện tại. Thử mở rộng khoảng ngày hoặc chọn tổ khác.</p>
+    </div>
+  </div>
+
+  <!-- ===== Trạng thái: data ===== -->
+  <div class="q-state" data-q-state="data" hidden>
+
+    <!-- --- Tab Tổng quan --- -->
+    <div class="q-panel q-stack" data-q-panel="overview">
+      <div class="q-kpis" data-q-kpis></div>
+      <div class="q-grid2">
+        <section class="q-card">
+          <div class="q-card-h"><h2>Tỉ lệ lỗi theo ngày</h2></div>
+          <p class="q-card-sub">Đơn vị %. Đường mục tiêu nét đứt. Điểm xanh = đạt mục tiêu, đỏ = vượt mục tiêu.</p>
+          <div class="q-legend">
+            <i><span class="q-lg-dot" style="background:var(--q-blue)"></span>Tỉ lệ lỗi</i>
+            <i data-q-legend-target><span class="q-lg-line"></span>Mục tiêu</i>
+            <i data-q-legend-over><span class="q-lg-dot" style="background:var(--q-ok-solid)"></span>Đạt <span class="q-lg-dot" style="background:var(--q-err-solid);margin-left:6px"></span>Vượt mục tiêu</i>
+          </div>
+          <div class="q-chart-wrap"><canvas data-q-chart="trend"></canvas></div>
+        </section>
+        <section class="q-card">
+          <div class="q-card-h"><h2>Số SP lỗi theo ngày</h2></div>
+          <p class="q-card-sub">Cùng trục thời gian với biểu đồ bên trái.</p>
+          <div class="q-legend"><i><span class="q-lg-sq" style="background:var(--q-err-solid)"></span>SP lỗi</i></div>
+          <div class="q-chart-wrap"><canvas data-q-chart="bars"></canvas></div>
+        </section>
+      </div>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Theo điểm QC phát hiện</h2></div>
+        <p class="q-card-sub">Lỗi được quy về trạm QC đã quét loại sản phẩm.</p>
+        <table class="q-tbl">
+          <thead><tr>
+            <th>Trạm QC</th><th>Vai trò</th><th>Công đoạn QC</th>
+            <th class="q-num">SP lỗi</th><th class="q-num">SP qua trạm</th><th class="q-num">Tỉ lệ</th>
+          </tr></thead>
+          <tbody data-q-qc></tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- --- Tab Theo kế hoạch --- -->
+    <div class="q-panel q-stack" data-q-panel="plan" hidden>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Xếp hạng tỉ lệ lỗi theo kế hoạch</h2></div>
+        <p class="q-card-sub" data-q-rank-sub>Thanh xanh = đạt mục tiêu, đỏ = vượt mục tiêu, xám xanh = chưa gắn NC mẹ (chưa có mục tiêu).</p>
+        <div class="q-chart-wrap q-h-rank"><canvas data-q-chart="rank"></canvas></div>
+      </section>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Chi tiết theo kế hoạch</h2></div>
+        <p class="q-card-sub">Bấm vào dòng để xem công đoạn &amp; trạm của kế hoạch này.</p>
+        <table class="q-tbl">
+          <thead><tr>
+            <th>Tổ</th><th>Kế hoạch</th><th>Loại</th>
+            <th class="q-num">SP đạt</th><th class="q-num">SP lỗi</th><th class="q-num">Tỉ lệ lỗi</th>
+            <th class="q-num">Tái chế</th><th class="q-num">Chưa TC</th><th>Công đoạn lỗi nhiều nhất</th>
+          </tr></thead>
+          <tbody data-q-plan></tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- --- Tab Công đoạn & trạm --- -->
+    <div class="q-panel q-stack" data-q-panel="station" hidden>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Pareto công đoạn</h2></div>
+        <div class="q-toolhint">
+          <p class="q-card-sub" style="margin:0">Top công đoạn theo số SP lỗi. <b>% lũy kế</b> = cộng dồn SP lỗi từ dòng đầu bảng tới dòng đó, chia cho tổng — dòng nào chạm 80% cho biết bao nhiêu công đoạn gây ra 80% lỗi (nhóm này được tô nền xanh).</p>
+          <div class="q-seg q-seg-sm" style="margin-left:auto">
+            <button type="button" class="q-on" data-q-pmode="split">Kế hoạch + công đoạn</button>
+            <button type="button" data-q-pmode="name">Gộp theo tên</button>
+          </div>
+        </div>
+        <div class="q-chart-wrap q-h-cd"><canvas data-q-chart="cd"></canvas></div>
+        <table class="q-tbl" style="margin-top:14px">
+          <thead><tr>
+            <th>Công đoạn</th><th>Kế hoạch</th><th class="q-num">SP lỗi</th><th class="q-num">SP làm</th>
+            <th class="q-num">Tỉ lệ</th><th class="q-num" title="Cộng dồn SP lỗi từ dòng đầu tới dòng này / tổng SP lỗi">% lũy kế</th>
+          </tr></thead>
+          <tbody data-q-cd></tbody>
+        </table>
+      </section>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Pareto trạm</h2></div>
+        <p class="q-card-sub">Trạm = vị trí máy trên chuyền. Một công đoạn có thể chạy ở nhiều trạm song song — tỉ lệ lỗi giữa các trạm cùng công đoạn có thể chênh nhau nhiều lần.</p>
+        <div data-q-insights></div>
+        <div class="q-stack" data-q-tram></div>
+      </section>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Lỗi lặp</h2></div>
+        <p class="q-card-sub">Gom theo công đoạn bị loại ≥ 2 lần.</p>
+        <div data-q-repeat></div>
+      </section>
+    </div>
+
+    <!-- --- Tab Công nhân & QC --- -->
+    <div class="q-panel q-stack" data-q-panel="people" hidden>
+      <section class="q-card">
+        <div class="q-card-h"><h2>Công nhân bị quy lỗi</h2></div>
+        <p class="q-card-sub">Người làm công đoạn mà QC trả hàng về sửa. Tỉ lệ = SP lỗi / SP người đó đã làm (lần đầu, mọi công đoạn) trên các kế hoạch trong phạm vi. Hiện tối đa 20 người.</p>
+        <table class="q-tbl">
+          <thead><tr>
+            <th>Công nhân</th><th>Tổ · Trạm</th><th>Công đoạn bị lỗi</th>
+            <th class="q-num">SP lỗi</th><th class="q-num">SP đã làm</th><th class="q-num">Tỉ lệ</th>
+          </tr></thead>
+          <tbody data-q-workers></tbody>
+        </table>
+      </section>
+      <section class="q-card">
+        <div class="q-card-h"><h2>QC phát hiện</h2></div>
+        <p class="q-card-sub">Người QC bấm loại. Tỉ lệ loại = SP bị người này loại / SP người này đã quét tại trạm QC.</p>
+        <table class="q-tbl">
+          <thead><tr>
+            <th>QC</th><th>Trạm QC</th>
+            <th class="q-num">SP loại</th><th class="q-num">SP đã quét</th><th class="q-num">Tỉ lệ loại</th>
+          </tr></thead>
+          <tbody data-q-qcstaff></tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- --- Tab Thời gian & tồn --- -->
+    <div class="q-panel q-stack" data-q-panel="time" hidden>
+      <div class="q-grid2">
+        <section class="q-card">
+          <div class="q-card-h"><h2>Lỗi theo khung giờ</h2></div>
+          <p class="q-card-sub">Theo giờ QC phát hiện, 5 khung giờ ca. Tỉ lệ = SP lỗi / (SP đạt + SP lỗi) trong khung.</p>
+          <div class="q-legend"><i><span class="q-lg-sq" style="background:var(--q-err-solid)"></span>SP lỗi</i></div>
+          <div class="q-chart-wrap"><canvas data-q-chart="slots"></canvas></div>
+          <div class="q-slotrates" data-q-slotrates></div>
+        </section>
+        <section class="q-card">
+          <div class="q-card-h"><h2>Thời gian sửa</h2></div>
+          <p class="q-card-sub">Số SP theo thời gian từ lần bị loại đầu tiên đến khi quét đạt lại.</p>
+          <div class="q-legend"><i><span class="q-lg-sq" style="background:var(--q-sec)"></span>SP đã tái chế</i></div>
+          <div class="q-chart-wrap"><canvas data-q-chart="repair"></canvas></div>
+        </section>
+      </div>
+      <section class="q-card">
+        <div class="q-card-h"><h2>SP chưa tái chế</h2><span class="q-chip" data-q-pending-count></span></div>
+        <p class="q-card-sub">SP bị loại trong kỳ nhưng chưa quét đạt lại tại trạm lấy sản lượng. Sắp xếp theo thời gian đang chờ, lâu nhất lên đầu.</p>
+        <div data-q-pending></div>
+      </section>
+    </div>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+<script src="/static/js/quality.js?v=20261202j"></script>
+{% endblock %}

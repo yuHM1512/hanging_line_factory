@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import admin, auth, db, entry, queries, tv, flat_line, flat_sheet, hanging_sheet, qlcl_output_api, b8_compare_push
+from . import admin, auth, db, entry, queries, tv, flat_line, flat_sheet, hanging_sheet, qlcl_output_api, b8_compare_push, quality_dashboard
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,7 @@ app.include_router(flat_sheet.router)
 app.include_router(hanging_sheet.router)
 app.include_router(qlcl_output_api.router)
 app.include_router(b8_compare_push.router)
+app.include_router(quality_dashboard.router)
 
 
 @app.on_event("startup")
