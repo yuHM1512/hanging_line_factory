@@ -19,7 +19,9 @@ khớp đúng MONo (giống TV-1), không gộp ``LIKE MONo-%``.
 """
 from __future__ import annotations
 
+import threading
 import time as _time_mod
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -55,7 +57,14 @@ REPAIR_BUCKETS = [(1, "< 1 giờ"), (4, "1–4 giờ"), (8, "4–8 giờ"), (24,
                   (72, "1–3 ngày"), (None, "> 3 ngày")]  # cùng mức TV-3 (tv.api_tv3 / flat_tv); chưa tách theo loại hàng
 
 _QC_FILTER_CACHE: dict[str, tuple[float, tuple]] = {}
-_QC_FILTER_TTL_SEC = 300
+_QC_FILTER_TTL_SEC = 1800   # trạm sản lượng của 1 MONo gần như không đổi trong ngày
+# Cache kết quả /api/data: kỳ có hôm nay thì ngắn (dữ liệu đang chạy), kỳ đã qua thì dài.
+_DATA_CACHE: dict[tuple, tuple[float, dict]] = {}
+_DATA_CACHE_LOCK = threading.Lock()
+_DATA_TTL_LIVE_SEC = 60
+_DATA_TTL_PAST_SEC = 900
+_DATA_CACHE_MAX = 64
+_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="quality")
 
 
 # ============================================================
@@ -142,8 +151,11 @@ def _active_plans(d_from: date, d_to: date, line_no: Optional[int],
 def _scope_cte(plans: list[dict]) -> tuple[str, list[Any]]:
     """CTE ``Scope(MONo, QcSeq, QcSt)`` dựng từ VALUES có tham số."""
     values, params = [], []
+    monos = [p["MONo"] for p in plans]
+    filters = dict(zip(monos, _POOL.map(_qc_filter, monos))) if len(monos) > 1 \
+        else {m: _qc_filter(m) for m in monos}
     for p in plans:
-        seq, stno = _qc_filter(p["MONo"])
+        seq, stno = filters[p["MONo"]]
         values.append("(?, ?, CAST(? AS int))")  # QcSt NULL = mọi trạm (TV-1 cụm 6)
         params += [p["MONo"], seq, stno]
     sql = ("Scope(MONo, QcSeq, QcSt) AS (SELECT * FROM (VALUES "
@@ -157,7 +169,8 @@ def _scope_cte(plans: list[dict]) -> tuple[str, list[Any]]:
 def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
     scope_sql, scope_params = _scope_cte(plans)
 
-    fails = db.query(
+    q_fails = _POOL.submit(
+        db.query,
         f"""
         ;WITH {scope_sql}
         SELECT f.ProInfo_guid, f.MONo, f.ShtDate, f.QcTime,
@@ -172,7 +185,8 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
     )
 
     # SP đạt theo MONo × ngày + phần trong đó từng bị loại (bất kỳ ngày nào)
-    output = db.query(
+    q_output = _POOL.submit(
+        db.query,
         f"""
         ;WITH {scope_sql}
         SELECT rw.MONo, rw.ShtDate,
@@ -184,19 +198,21 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
           ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
         JOIN {{MES_DB}}.dbo.tStation st
           ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
-        LEFT JOIN (SELECT DISTINCT ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail
-                   WHERE ProInfo_guid IS NOT NULL) fx
+        LEFT JOIN (SELECT DISTINCT f.ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail f
+                   WHERE f.ProInfo_guid IS NOT NULL AND f.ShtDate <= ?
+                     AND f.MONo IN (SELECT MONo FROM Scope)) fx
           ON fx.ProInfo_guid = rw.ProInfo_guid
         WHERE rw.QcOdr = 0
           AND rw.ShtDate BETWEEN ? AND ?
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         GROUP BY rw.MONo, rw.ShtDate
         """,
-        scope_params + [d_from, d_to],
+        scope_params + [d_to, d_from, d_to],
     )
 
     # Lần đạt (bất kỳ ngày nào) của các SP bị loại trong kỳ
-    passes = db.query(
+    q_passes = _POOL.submit(
+        db.query,
         f"""
         ;WITH {scope_sql}
         SELECT rw.ProInfo_guid, MIN(rw.BeginTime) AS t1,
@@ -208,14 +224,16 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         JOIN {{MES_DB}}.dbo.tStation st
           ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         WHERE rw.QcOdr = 0
+          AND rw.ShtDate >= ?
           AND rw.ProInfo_guid IN (SELECT f.ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail f
                                   WHERE f.MONo = s.MONo AND f.ShtDate BETWEEN ? AND ?)
         GROUP BY rw.ProInfo_guid
         """,
-        scope_params + [d_from, d_to],
-    ) if fails else []
+        scope_params + [d_from, d_from, d_to],
+    )
 
-    slot_output = db.query(
+    q_slot = _POOL.submit(
+        db.query,
         f"""
         ;WITH {scope_sql}
         SELECT {SLOT_SQL} AS slot, ISNULL(SUM(rw.Qty), 0) AS dat
@@ -232,7 +250,10 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         scope_params + [d_from, d_to],
     )
 
-    return {"fails": fails, "output": output, "passes": passes, "slot_output": slot_output}
+    fails = q_fails.result()
+    return {"fails": fails, "output": q_output.result(),
+            "passes": q_passes.result() if fails else [],
+            "slot_output": q_slot.result()}
 
 
 def _qc_throughput(plans: list[dict], d_from: date, d_to: date,
@@ -760,7 +781,24 @@ def api_data(
     mono: Optional[str] = None,
 ):
     _check_range(d_from, d_to)
-    plans = _active_plans(d_from, d_to, line_no, mono or None)
+    key = (d_from, d_to, line_no, mono or None)
+    live = d_to >= date.today()
+    now = _time_mod.monotonic()
+    with _DATA_CACHE_LOCK:
+        hit = _DATA_CACHE.get(key)
+    if hit and now - hit[0] < (_DATA_TTL_LIVE_SEC if live else _DATA_TTL_PAST_SEC):
+        return hit[1]
+    result = _compute_data(d_from, d_to, line_no, mono or None)
+    with _DATA_CACHE_LOCK:
+        if len(_DATA_CACHE) >= _DATA_CACHE_MAX:
+            _DATA_CACHE.pop(min(_DATA_CACHE, key=lambda k: _DATA_CACHE[k][0]))
+        _DATA_CACHE[key] = (now, result)
+    return result
+
+
+def _compute_data(d_from: date, d_to: date, line_no: Optional[int],
+                  mono: Optional[str]) -> dict:
+    plans = _active_plans(d_from, d_to, line_no, mono)
     if not plans:
         empty = build_dashboard([], {"fails": [], "output": [], "passes": []},
                                 d_from, d_to, {}, {})
@@ -770,13 +808,15 @@ def api_data(
                      if f["StNo_QC"] is not None and f["StRole_QC"] is not None})
     pairs = sorted({(f["MONo"], f["SeqNo"]) for f in raw["fails"]
                     if f["SeqNo"] not in (None, "")})
-    throughput = _qc_throughput(plans, d_from, d_to, points)
-    made = _seq_made(plans, d_from, d_to, pairs)
-    seq_station_made = _seq_station_made(d_from, d_to, pairs)
     emp_ids = sorted({f["EmpID"] for f in raw["fails"] if f.get("EmpID")})
     qc_ids = sorted({f["EmpID_QC"] for f in raw["fails"] if f.get("EmpID_QC")})
     roles = sorted({f["StRole_QC"] for f in raw["fails"] if f["StRole_QC"] is not None})
-    emp_made = _emp_made(plans, d_from, d_to, emp_ids)
-    qc_checked = _qc_checked(plans, d_from, d_to, qc_ids, roles)
+    j_tp = _POOL.submit(_qc_throughput, plans, d_from, d_to, points)
+    j_made = _POOL.submit(_seq_made, plans, d_from, d_to, pairs)
+    j_ssm = _POOL.submit(_seq_station_made, d_from, d_to, pairs)
+    j_emp = _POOL.submit(_emp_made, plans, d_from, d_to, emp_ids)
+    j_qc = _POOL.submit(_qc_checked, plans, d_from, d_to, qc_ids, roles)
+    throughput, made, seq_station_made = j_tp.result(), j_made.result(), j_ssm.result()
+    emp_made, qc_checked = j_emp.result(), j_qc.result()
     return build_dashboard(plans, raw, d_from, d_to, throughput, made, seq_station_made,
                            emp_made, qc_checked)

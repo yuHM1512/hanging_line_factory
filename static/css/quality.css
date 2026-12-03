@@ -183,8 +183,6 @@
 @keyframes q-sh{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
 @media(max-width:1180px){
-  .q-kpis{grid-template-columns:repeat(2,1fr)}
-  .q-kpi-hero{grid-column:span 2}
   .q-grid2{grid-template-columns:1fr}
 }
 
@@ -298,13 +296,18 @@
 /* Vùng nội dung hẹp (sidebar đã chiếm ~260px): 1200px màn hình ≈ 880px nội dung.
    Dùng container query thay vì @media theo viewport. */
 @container qpage (max-width:1100px){
-  .q-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* Hero lên hàng riêng, 4 card còn lại luôn nằm 1 hàng */
+  .q-kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
   .q-kpi-hero{grid-column:1 / -1;order:-1}
   .q-grid2{grid-template-columns:1fr}
   .q-filterbar{position:static}
 }
 /* Màn thấp: filter bar sticky (~140px) che quá nhiều nội dung → để cuộn theo trang */
 @media (max-height:760px){ .q-filterbar{position:static} }
+/* Chỉ màn rất hẹp (tablet dọc) mới xuống 2 cột */
+@container qpage (max-width:640px){
+  .q-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 
 /* =========================================================
    v3 — Font đồng nhất + lưới bảng nhẹ + tái chế đỏ khi < 100%

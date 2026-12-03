@@ -5,7 +5,7 @@
 {% block subheading %}Theo dõi tỉ lệ lỗi QC (MES tRecentFail) theo kế hoạch, điểm phát hiện, công đoạn và trạm máy.{% endblock %}
 
 {% block body %}
-<link rel="stylesheet" href="/static/css/quality.css?v=20261202j">
+<link rel="stylesheet" href="/static/css/quality.css?v=20261203b">
 <div class="quality-page" style="--q-sticky-top:64px">
 
   <!-- ===== Thanh bộ lọc (sticky) ===== -->
@@ -47,6 +47,8 @@
     <div class="q-fb-foot">
       <div class="q-presets" data-q-presets>
         <span class="q-presets-l">Nhanh:</span>
+        <button type="button" data-q-preset="today">Hôm nay</button>
+        <button type="button" data-q-preset="yesterday">Hôm qua</button>
         <button type="button" data-q-preset="7">7 ngày</button>
         <button type="button" data-q-preset="30">30 ngày</button>
         <button type="button" data-q-preset="month">Tháng này</button>
@@ -247,5 +249,5 @@
 {% endblock %}
 
 {% block page_scripts %}
-<script src="/static/js/quality.js?v=20261202j"></script>
+<script src="/static/js/quality.js?v=20261203b"></script>
 {% endblock %}

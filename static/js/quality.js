@@ -72,6 +72,10 @@
     });
   }
   function dmy(iso) { const p = String(iso).split('-'); return p.length === 3 ? p[2] + '/' + p[1] : iso; }
+  function todayISO() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
   function isoAdd(iso, days) {
     const d = new Date(iso + 'T12:00:00');
     d.setDate(d.getDate() + days);
@@ -673,16 +677,17 @@
     const from = $('[data-q-from]'), to = $('[data-q-to]');
     if (f.min_date) { from.min = f.min_date; to.min = f.min_date; }
     const url = new URLSearchParams(location.search);
-    const toDef = url.get('to') || f.max_date || new Date().toISOString().slice(0, 10);
+    // Mặc định chỉ hôm nay → tải nhanh; muốn xem dài hơn thì chọn nhanh / đổi ngày.
+    const toDef = url.get('to') || todayISO();
     to.value = toDef;
-    from.value = url.get('from') || isoAdd(toDef, -29);
+    from.value = url.get('from') || toDef;
     if (url.get('line_no')) { selLine = url.get('line_no'); sel.value = selLine; }
     if (url.get('mono')) selPlan = url.get('mono');
     // Kế hoạch (combo)
     buildPlanCombo();
     wireCombo();
-    // Chọn nhanh khoảng ngày (mốc = ngày cuối có dữ liệu)
-    const anchor = f.max_date || new Date().toISOString().slice(0, 10);
+    // Chọn nhanh khoảng ngày (mốc = hôm nay)
+    const anchor = todayISO();
     $all('[data-q-preset]').forEach(function (b) {
       b.addEventListener('click', function () {
         const r = presetRange(b.getAttribute('data-q-preset'), anchor);
@@ -713,6 +718,8 @@
   }
 
   function presetRange(kind, anchor) {
+    if (kind === 'today') return [anchor, anchor];
+    if (kind === 'yesterday') { const y = isoAdd(anchor, -1); return [y, y]; }
     if (kind === 'month') return [anchor.slice(0, 8) + '01', anchor];
     if (kind === 'prev') {
       const first = anchor.slice(0, 8) + '01';
@@ -723,7 +730,7 @@
   }
 
   function markPreset() {
-    const anchor = (curFilters && curFilters.max_date) || new Date().toISOString().slice(0, 10);
+    const anchor = todayISO();
     const f = $('[data-q-from]').value, t = $('[data-q-to]').value;
     $all('[data-q-preset]').forEach(function (b) {
       const r = presetRange(b.getAttribute('data-q-preset'), anchor);
