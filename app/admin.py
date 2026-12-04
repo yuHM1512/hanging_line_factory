@@ -985,7 +985,8 @@ def _drop_orphan_split_demand(nhu_cau_me: str) -> None:
 class PlanSplitIn(AdminModel):
     split_date: date = Field(..., alias="SplitDate")
     new_mono: str = Field(..., alias="NewMONo", min_length=1, max_length=100)
-    new_nhu_cau_me: str = Field(..., alias="NewNhuCauMe", min_length=1, max_length=100)
+    # MONo hiển thị = tên nhu cầu mẹ mới; bỏ trống -> dùng NewMONo.
+    new_nhu_cau_me: Optional[str] = Field(None, alias="NewNhuCauMe", max_length=100)
     new_style_no: str = Field(..., alias="NewStyleNo", min_length=1, max_length=50)
     slkh: int = Field(..., alias="SLKH", gt=0)
     daily_aim: Optional[int] = Field(None, alias="DailyAim", gt=0)
@@ -1002,7 +1003,7 @@ def api_plan_split(guid: str, body: PlanSplitIn, user: dict = Depends(auth.requi
     A giữ scan tới ngày tách − 1 và được đánh dấu kết thúc. Tách tiếp B → C được.
     """
     new_mono = body.new_mono.strip()
-    new_demand = body.new_nhu_cau_me.strip()
+    new_demand = (body.new_nhu_cau_me or "").strip() or new_mono
     new_style = body.new_style_no.strip()
     if not new_mono or not new_demand or not new_style:
         raise HTTPException(422, "Cần nhập MONo hiển thị, nhu cầu mẹ và mã hàng mới.")

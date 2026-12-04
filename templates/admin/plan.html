@@ -297,12 +297,8 @@
         <input type="text" name="NewStyleNo" required maxlength="50" autocomplete="off" />
       </label>
       <label class="field" style="margin:0;">
-        <span class="field-label">Tên MONo hiển thị mới *</span>
-        <input type="text" name="NewMONo" required maxlength="100" autocomplete="off" placeholder="vd #D200-5" />
-      </label>
-      <label class="field" style="margin:0;">
-        <span class="field-label">Nhu cầu mẹ mới *</span>
-        <input type="text" name="NewNhuCauMe" required maxlength="100" autocomplete="off" placeholder="vd #D200" />
+        <span class="field-label">MONo / Nhu cầu mẹ mới *</span>
+        <input type="text" name="NewMONo" required maxlength="100" autocomplete="off" placeholder="vd PL-26-351265-SS27-017" />
       </label>
       <label class="field" style="margin:0;">
         <span class="field-label">SLKH *</span>
@@ -316,7 +312,7 @@
         <span class="field-label">Khách hàng</span>
         <input type="text" name="Customer" maxlength="200" autocomplete="off" />
       </label>
-      <label class="field" style="margin:0;">
+      <label class="field" style="margin:0; grid-column:1 / -1;">
         <span class="field-label">Ghi chú</span>
         <input type="text" name="Notes" maxlength="500" autocomplete="off" />
       </label>
@@ -590,13 +586,12 @@ document.getElementById('form-split').addEventListener('submit', async (e) => {
     SplitDate: form.SplitDate.value,
     NewStyleNo: form.NewStyleNo.value.trim(),
     NewMONo: form.NewMONo.value.trim(),
-    NewNhuCauMe: form.NewNhuCauMe.value.trim(),
     SLKH: parseInt(form.SLKH.value, 10),
     DailyAim: form.DailyAim.value ? parseInt(form.DailyAim.value, 10) : null,
     Customer: form.Customer.value.trim() || null,
     Notes: form.Notes.value.trim() || null,
   };
-  const msg = `Tách "${r.NhuCauMe}" (${r.StyleNo}) → "${body.NewNhuCauMe}" (${body.NewStyleNo}) từ ngày ${fmtDate(body.SplitDate)}?\n` +
+  const msg = `Tách "${r.NhuCauMe}" (${r.StyleNo}) → "${body.NewMONo}" (${body.NewStyleNo}) từ ngày ${fmtDate(body.SplitDate)}?\n` +
     `Nhu cầu "${r.NhuCauMe}" sẽ được đánh dấu Kết thúc.`;
   if (!confirm(msg)) return;
   const btn = document.getElementById('split-submit');
