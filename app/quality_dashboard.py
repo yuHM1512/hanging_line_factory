@@ -30,7 +30,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.templating import Jinja2Templates
 
-from . import auth, db, tv
+from . import auth, db, mes_scope, tv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -129,18 +129,24 @@ def _active_plans(d_from: date, d_to: date, line_no: Optional[int],
         where += " AND pm.MONo = ?"
         params.append(mono)
     params += [d_from, d_to, d_from, d_to]
+    # Kế hoạch tách nhu cầu mẹ: đọc MONo MSD gốc, chỉ trong khoảng ngày của kế hoạch.
+    mes = mes_scope.mes_mono_sql("pm")
+    w_from, w_to = mes_scope.window_sql("pm")
     return db.query(
         f"""
         SELECT pm.MONo, MIN(pm.[LineNo]) AS [LineNo],
                MAX(pm.SoDonHang) AS SoDonHang, MAX(pm.StyleNo) AS StyleNo,
-               MAX(pm.NhuCauMe) AS NhuCauMe, MAX(dr.PhanLoaiDH) AS LoaiHang
+               MAX(pm.NhuCauMe) AS NhuCauMe, MAX(dr.PhanLoaiDH) AS LoaiHang,
+               MAX({mes}) AS MesMONo, MAX({w_from}) AS DFrom, MAX({w_to}) AS DTo
         FROM app.tPlanMaster pm
         LEFT JOIN app.tDemandRoot dr ON dr.NhuCauMe = pm.NhuCauMe
         WHERE {where}
           AND (EXISTS (SELECT 1 FROM {{MES_DB}}.dbo.tRecentWork rw
-                       WHERE rw.MONo = pm.MONo AND rw.ShtDate BETWEEN ? AND ?)
+                       WHERE rw.MONo = {mes} AND rw.ShtDate BETWEEN ? AND ?
+                         AND rw.ShtDate BETWEEN {w_from} AND {w_to})
                OR EXISTS (SELECT 1 FROM {{MES_DB}}.dbo.tRecentFail f
-                          WHERE f.MONo = pm.MONo AND f.ShtDate BETWEEN ? AND ?))
+                          WHERE f.MONo = {mes} AND f.ShtDate BETWEEN ? AND ?
+                            AND f.ShtDate BETWEEN {w_from} AND {w_to}))
         GROUP BY pm.MONo
         ORDER BY MIN(pm.[LineNo]), pm.MONo
         """,
@@ -148,18 +154,42 @@ def _active_plans(d_from: date, d_to: date, line_no: Optional[int],
     )
 
 
+def _win_values(plans: list[dict]) -> tuple[str, list[Any]]:
+    """VALUES (MONo app, MONo MSD, từ ngày, đến ngày) cho từng kế hoạch."""
+    values, params = [], []
+    for p in plans:
+        values.append("(?, ?, CAST(? AS date), CAST(? AS date))")
+        params += [p["MONo"], p.get("MesMONo") or p["MONo"],
+                   p.get("DFrom") or date(1900, 1, 1), p.get("DTo") or date(9999, 12, 31)]
+    return ", ".join(values), params
+
+
+def _win_cte(plans: list[dict]) -> tuple[str, list[Any]]:
+    """CTE ``Win(MONo, MesMONo, DFrom, DTo)``."""
+    vals, params = _win_values(plans)
+    return ("Win(MONo, MesMONo, DFrom, DTo) AS (SELECT * FROM (VALUES "
+            + vals + ") v(MONo, MesMONo, DFrom, DTo))"), params
+
+
 def _scope_cte(plans: list[dict]) -> tuple[str, list[Any]]:
-    """CTE ``Scope(MONo, QcSeq, QcSt)`` dựng từ VALUES có tham số."""
+    """CTE ``Scope(MONo, MesMONo, DFrom, DTo, QcSeq, QcSt)`` dựng từ VALUES có tham số.
+
+    MONo = MONo app (khoá kết quả); MesMONo + [DFrom, DTo] = phần dữ liệu MSD thuộc
+    kế hoạch (kế hoạch tách nhu cầu mẹ dùng chung MONo MSD, chia theo ngày).
+    """
     values, params = [], []
     monos = [p["MONo"] for p in plans]
     filters = dict(zip(monos, _POOL.map(_qc_filter, monos))) if len(monos) > 1 \
         else {m: _qc_filter(m) for m in monos}
     for p in plans:
         seq, stno = filters[p["MONo"]]
-        values.append("(?, ?, CAST(? AS int))")  # QcSt NULL = mọi trạm (TV-1 cụm 6)
-        params += [p["MONo"], seq, stno]
-    sql = ("Scope(MONo, QcSeq, QcSt) AS (SELECT * FROM (VALUES "
-           + ", ".join(values) + ") v(MONo, QcSeq, QcSt))")
+        # QcSt NULL = mọi trạm (TV-1 cụm 6)
+        values.append("(?, ?, CAST(? AS date), CAST(? AS date), ?, CAST(? AS int))")
+        params += [p["MONo"], p.get("MesMONo") or p["MONo"],
+                   p.get("DFrom") or date(1900, 1, 1), p.get("DTo") or date(9999, 12, 31),
+                   seq, stno]
+    sql = ("Scope(MONo, MesMONo, DFrom, DTo, QcSeq, QcSt) AS (SELECT * FROM (VALUES "
+           + ", ".join(values) + ") v(MONo, MesMONo, DFrom, DTo, QcSeq, QcSt))")
     return sql, params
 
 
@@ -173,12 +203,12 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         db.query,
         f"""
         ;WITH {scope_sql}
-        SELECT f.ProInfo_guid, f.MONo, f.ShtDate, f.QcTime,
+        SELECT f.ProInfo_guid, s.MONo, f.ShtDate, f.QcTime,
                f.SeqNo, f.SeqName, f.StNo, f.EmpID, f.EmpName,
                f.StNo_QC, f.StRole_QC, f.SeqName_QC, f.EmpID_QC, f.EmpName_QC,
                f.ColorNo, f.SizeNo
         FROM {{MES_DB}}.dbo.tRecentFail f
-        JOIN Scope s ON f.MONo = s.MONo
+        JOIN Scope s ON f.MONo = s.MesMONo AND f.ShtDate BETWEEN s.DFrom AND s.DTo
         WHERE f.ShtDate BETWEEN ? AND ?
         """,
         scope_params + [d_from, d_to],
@@ -189,23 +219,24 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         db.query,
         f"""
         ;WITH {scope_sql}
-        SELECT rw.MONo, rw.ShtDate,
+        SELECT s.MONo, rw.ShtDate,
                ISNULL(SUM(rw.Qty), 0) AS dat,
                ISNULL(SUM(CASE WHEN fx.ProInfo_guid IS NOT NULL
                                THEN rw.Qty ELSE 0 END), 0) AS dat_tung_loi
         FROM Scope s
         JOIN {{MES_DB}}.dbo.tRecentWork rw
-          ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
+          ON rw.MONo = s.MesMONo AND rw.SeqNo = s.QcSeq
+         AND rw.ShtDate BETWEEN s.DFrom AND s.DTo
         JOIN {{MES_DB}}.dbo.tStation st
           ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         LEFT JOIN (SELECT DISTINCT f.ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail f
                    WHERE f.ProInfo_guid IS NOT NULL AND f.ShtDate <= ?
-                     AND f.MONo IN (SELECT MONo FROM Scope)) fx
+                     AND f.MONo IN (SELECT MesMONo FROM Scope)) fx
           ON fx.ProInfo_guid = rw.ProInfo_guid
         WHERE rw.QcOdr = 0
           AND rw.ShtDate BETWEEN ? AND ?
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
-        GROUP BY rw.MONo, rw.ShtDate
+        GROUP BY s.MONo, rw.ShtDate
         """,
         scope_params + [d_to, d_from, d_to],
     )
@@ -220,13 +251,14 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
                         THEN rw.ShtDate END) AS d1
         FROM Scope s
         JOIN {{MES_DB}}.dbo.tRecentWork rw
-          ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
+          ON rw.MONo = s.MesMONo AND rw.SeqNo = s.QcSeq
         JOIN {{MES_DB}}.dbo.tStation st
           ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         WHERE rw.QcOdr = 0
           AND rw.ShtDate >= ?
           AND rw.ProInfo_guid IN (SELECT f.ProInfo_guid FROM {{MES_DB}}.dbo.tRecentFail f
-                                  WHERE f.MONo = s.MONo AND f.ShtDate BETWEEN ? AND ?)
+                                  WHERE f.MONo = s.MesMONo AND f.ShtDate BETWEEN ? AND ?
+                                    AND f.ShtDate BETWEEN s.DFrom AND s.DTo)
         GROUP BY rw.ProInfo_guid
         """,
         scope_params + [d_from, d_from, d_to],
@@ -239,7 +271,8 @@ def _fetch(plans: list[dict], d_from: date, d_to: date) -> dict:
         SELECT {SLOT_SQL} AS slot, ISNULL(SUM(rw.Qty), 0) AS dat
         FROM Scope s
         JOIN {{MES_DB}}.dbo.tRecentWork rw
-          ON rw.MONo = s.MONo AND rw.SeqNo = s.QcSeq
+          ON rw.MONo = s.MesMONo AND rw.SeqNo = s.QcSeq
+         AND rw.ShtDate BETWEEN s.DFrom AND s.DTo
         JOIN {{MES_DB}}.dbo.tStation st
           ON rw.Station_guid = st.guid AND (s.QcSt IS NULL OR st.StNo = s.QcSt)
         WHERE rw.QcOdr = 0
@@ -270,7 +303,8 @@ def _qc_throughput(plans: list[dict], d_from: date, d_to: date,
         Pt(StRole, StNo) AS (SELECT * FROM (VALUES {pts}) v(StRole, StNo))
         SELECT st.StRole, st.StNo, COUNT(DISTINCT rw.ProInfo_guid) AS sp_qua
         FROM Scope s
-        JOIN {{MES_DB}}.dbo.tRecentWork rw ON rw.MONo = s.MONo
+        JOIN {{MES_DB}}.dbo.tRecentWork rw
+          ON rw.MONo = s.MesMONo AND rw.ShtDate BETWEEN s.DFrom AND s.DTo
         JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
         JOIN Pt ON Pt.StRole = st.StRole AND Pt.StNo = st.StNo
         WHERE rw.ProInfo_guid IS NOT NULL
@@ -288,18 +322,20 @@ def _emp_made(plans: list[dict], d_from: date, d_to: date,
     """SP distinct mỗi công nhân đã làm (ReworkOdr=0) trên các kế hoạch trong phạm vi."""
     if not emp_ids:
         return {}
-    monos = [p["MONo"] for p in plans]
+    win_sql, win_params = _win_cte(plans)
     rows = db.query(
         f"""
+        ;WITH {win_sql}
         SELECT rw.EmpID, COUNT(DISTINCT rw.ProInfo_guid) AS sp_lam
-        FROM {{MES_DB}}.dbo.tRecentWork rw
-        WHERE rw.MONo IN ({", ".join("?" for _ in monos)})
-          AND rw.EmpID IN ({", ".join("?" for _ in emp_ids)})
+        FROM Win w
+        JOIN {{MES_DB}}.dbo.tRecentWork rw
+          ON rw.MONo = w.MesMONo AND rw.ShtDate BETWEEN w.DFrom AND w.DTo
+        WHERE rw.EmpID IN ({", ".join("?" for _ in emp_ids)})
           AND rw.ReworkOdr = 0 AND rw.ProInfo_guid IS NOT NULL
           AND rw.ShtDate BETWEEN ? AND ?
         GROUP BY rw.EmpID
         """,
-        monos + list(emp_ids) + [d_from, d_to],
+        win_params + list(emp_ids) + [d_from, d_to],
     )
     return {r["EmpID"]: int(r["sp_lam"] or 0) for r in rows}
 
@@ -309,25 +345,27 @@ def _qc_checked(plans: list[dict], d_from: date, d_to: date,
     """SP distinct mỗi QC đã quét tại các trạm QC (StRole trong ``roles``)."""
     if not qc_ids or not roles:
         return {}
-    monos = [p["MONo"] for p in plans]
+    win_sql, win_params = _win_cte(plans)
     rows = db.query(
         f"""
+        ;WITH {win_sql}
         SELECT rw.EmpID, COUNT(DISTINCT rw.ProInfo_guid) AS sp_kiem
-        FROM {{MES_DB}}.dbo.tRecentWork rw
+        FROM Win w
+        JOIN {{MES_DB}}.dbo.tRecentWork rw
+          ON rw.MONo = w.MesMONo AND rw.ShtDate BETWEEN w.DFrom AND w.DTo
         JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
-        WHERE rw.MONo IN ({", ".join("?" for _ in monos)})
-          AND rw.EmpID IN ({", ".join("?" for _ in qc_ids)})
+        WHERE rw.EmpID IN ({", ".join("?" for _ in qc_ids)})
           AND st.StRole IN ({", ".join("?" for _ in roles)})
           AND rw.ProInfo_guid IS NOT NULL
           AND rw.ShtDate BETWEEN ? AND ?
         GROUP BY rw.EmpID
         """,
-        monos + list(qc_ids) + list(roles) + [d_from, d_to],
+        win_params + list(qc_ids) + list(roles) + [d_from, d_to],
     )
     return {r["EmpID"]: int(r["sp_kiem"] or 0) for r in rows}
 
 
-def _seq_station_made(d_from: date, d_to: date,
+def _seq_station_made(plans: list[dict], d_from: date, d_to: date,
                       pairs: list[tuple]) -> dict[tuple, int]:
     """SP distinct đã làm (ReworkOdr=0) theo (MONo, SeqNo, StNo) trong kỳ.
 
@@ -336,18 +374,23 @@ def _seq_station_made(d_from: date, d_to: date,
     """
     if not pairs:
         return {}
+    win_sql, win_params = _win_cte(plans)
     vals = ", ".join("(?, ?)" for _ in pairs)
-    params = [v for p in pairs for v in p] + [d_from, d_to]
+    params = win_params + [v for p in pairs for v in p] + [d_from, d_to]
     rows = db.query(
         f"""
-        ;WITH Pair(MONo, SeqNo) AS (SELECT * FROM (VALUES {vals}) v(MONo, SeqNo))
-        SELECT rw.MONo, rw.SeqNo, st.StNo, COUNT(DISTINCT rw.ProInfo_guid) AS sp_lam
+        ;WITH {win_sql},
+        Pair(MONo, SeqNo) AS (SELECT * FROM (VALUES {vals}) v(MONo, SeqNo))
+        SELECT p.MONo, rw.SeqNo, st.StNo, COUNT(DISTINCT rw.ProInfo_guid) AS sp_lam
         FROM Pair p
-        JOIN {{MES_DB}}.dbo.tRecentWork rw ON rw.MONo = p.MONo AND rw.SeqNo = p.SeqNo
+        JOIN Win w ON w.MONo = p.MONo
+        JOIN {{MES_DB}}.dbo.tRecentWork rw
+          ON rw.MONo = w.MesMONo AND rw.SeqNo = p.SeqNo
+         AND rw.ShtDate BETWEEN w.DFrom AND w.DTo
         JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
         WHERE rw.ReworkOdr = 0 AND rw.ProInfo_guid IS NOT NULL
           AND rw.ShtDate BETWEEN ? AND ?
-        GROUP BY rw.MONo, rw.SeqNo, st.StNo
+        GROUP BY p.MONo, rw.SeqNo, st.StNo
         """,
         params,
     )
@@ -359,17 +402,22 @@ def _seq_made(plans: list[dict], d_from: date, d_to: date,
     """Số SP distinct đã làm (ReworkOdr=0) từng (MONo, SeqNo) trong kỳ."""
     if not pairs:
         return {}
+    win_sql, win_params = _win_cte(plans)
     vals = ", ".join("(?, ?)" for _ in pairs)
-    params = [v for p in pairs for v in p] + [d_from, d_to]
+    params = win_params + [v for p in pairs for v in p] + [d_from, d_to]
     rows = db.query(
         f"""
-        ;WITH Pair(MONo, SeqNo) AS (SELECT * FROM (VALUES {vals}) v(MONo, SeqNo))
-        SELECT rw.MONo, rw.SeqNo, COUNT(DISTINCT rw.ProInfo_guid) AS sp_lam
+        ;WITH {win_sql},
+        Pair(MONo, SeqNo) AS (SELECT * FROM (VALUES {vals}) v(MONo, SeqNo))
+        SELECT p.MONo, rw.SeqNo, COUNT(DISTINCT rw.ProInfo_guid) AS sp_lam
         FROM Pair p
-        JOIN {{MES_DB}}.dbo.tRecentWork rw ON rw.MONo = p.MONo AND rw.SeqNo = p.SeqNo
+        JOIN Win w ON w.MONo = p.MONo
+        JOIN {{MES_DB}}.dbo.tRecentWork rw
+          ON rw.MONo = w.MesMONo AND rw.SeqNo = p.SeqNo
+         AND rw.ShtDate BETWEEN w.DFrom AND w.DTo
         WHERE rw.ReworkOdr = 0 AND rw.ProInfo_guid IS NOT NULL
           AND rw.ShtDate BETWEEN ? AND ?
-        GROUP BY rw.MONo, rw.SeqNo
+        GROUP BY p.MONo, rw.SeqNo
         """,
         params,
     )
@@ -761,7 +809,8 @@ def api_filters():
     bounds = db.query(
         "SELECT MIN(f.ShtDate) AS dmin, MAX(f.ShtDate) AS dmax "
         "FROM {MES_DB}.dbo.tRecentFail f "
-        "WHERE f.MONo IN (SELECT MONo FROM app.tPlanMaster WHERE MONo IS NOT NULL)"
+        f"WHERE f.MONo IN (SELECT {mes_scope.mes_mono_sql('pm')} FROM app.tPlanMaster pm "
+        "WHERE pm.MONo IS NOT NULL)"
     )
     b = bounds[0] if bounds else {}
     lines = sorted({p["LineNo"] for p in plans if p["LineNo"] is not None})
@@ -813,7 +862,7 @@ def _compute_data(d_from: date, d_to: date, line_no: Optional[int],
     roles = sorted({f["StRole_QC"] for f in raw["fails"] if f["StRole_QC"] is not None})
     j_tp = _POOL.submit(_qc_throughput, plans, d_from, d_to, points)
     j_made = _POOL.submit(_seq_made, plans, d_from, d_to, pairs)
-    j_ssm = _POOL.submit(_seq_station_made, d_from, d_to, pairs)
+    j_ssm = _POOL.submit(_seq_station_made, plans, d_from, d_to, pairs)
     j_emp = _POOL.submit(_emp_made, plans, d_from, d_to, emp_ids)
     j_qc = _POOL.submit(_qc_checked, plans, d_from, d_to, qc_ids, roles)
     throughput, made, seq_station_made = j_tp.result(), j_made.result(), j_ssm.result()

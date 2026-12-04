@@ -21,6 +21,7 @@ class QualityTotalsTests(unittest.TestCase):
                                 ('_output_kcs', {'Qty': 999}),
                                 ('_daily_output_for_configured_last_cluster', 174),
                                 ('_hourly_output_for_configured_last_cluster', {1: 174}),
+                                ('_last_cluster_route_odrs', [18]),  # trạm QC cụm 6
                                 ('_fetch_qlcl_tv3', dict(found=True, total_kiem=9999, total_loi=6, slots=[dict(slot=1,loi=6)]))]:
                 stack.enter_context(patch.object(tv, name, return_value=value))
             stack.enter_context(patch.object(tv.db, 'query', return_value=[]))

@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import auth, db
+from . import auth, db, mes_scope
 from .settings import APP_UNIT
 
 # URL base app QLCL — dùng để lấy danh mục loại hàng và đồng bộ kế hoạch
@@ -510,7 +510,7 @@ def api_plan_candidates(request: Request):
               AND NOT EXISTS (
                 SELECT 1
                 FROM app.tPlanMaster pm
-                WHERE pm.MONo = pa.MONo
+                WHERE pm.MONo = pa.MONo OR pm.MesMONo = pa.MONo
               )
               AND NOT EXISTS (
                 SELECT 1
@@ -556,14 +556,19 @@ def api_plan_candidates(request: Request):
 
 @router.get("/api/plan/candidates/{mono}/daily-output")
 def api_plan_candidate_daily_output(mono: str):
-    """Sản lượng KCS (StRole=13) theo từng ngày cho 1 MONo — đọc MES."""
+    """Sản lượng KCS (StRole=13) theo từng ngày cho 1 MONo — đọc MES.
+
+    MONo của kế hoạch tách nhu cầu mẹ → MONo MSD gốc, chỉ các ngày thuộc kế hoạch.
+    """
+    sc = mes_scope.scope(mono)
+    win_sql, win_params = sc.clause()
     qc_filter = db.query(
         """SELECT TOP 1 rw.SeqNo, st.StNo
            FROM {MES_DB}.dbo.tRecentWork rw
            JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
            WHERE st.StRole = 13 AND rw.MONo = ?
            ORDER BY rw.SeqNo DESC, st.StNo DESC""",
-        (mono,),
+        (sc.mono,),
     )
     if not qc_filter:
         return {"mono": mono, "rows": [], "total": 0}
@@ -577,11 +582,11 @@ def api_plan_candidate_daily_output(mono: str):
         INNER JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
         WHERE rw.MONo = ? AND rw.SeqNo = ? AND st.StNo = ?
           AND rw.QcOdr = 0
-          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
+          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate{win_sql}
         GROUP BY rw.ShtDate
         ORDER BY rw.ShtDate
-        """,
-        (mono, qc_seq, qc_stno),
+        """.replace("{win_sql}", win_sql),
+        (sc.mono, qc_seq, qc_stno, *win_params),
     )
     total = sum(r["Qty"] for r in rows)
     return {"mono": mono, "rows": rows, "total": total}
@@ -695,6 +700,18 @@ def _enrich_plan_rows(rows: list[dict]) -> list[dict]:
     return rows
 
 
+# Thông tin tách nhu cầu mẹ (migration 024) cho danh sách kế hoạch.
+_SPLIT_COLS = (
+    "pm.MesMONo, "
+    "CONVERT(varchar(10), pm.DataFromDate, 120) AS DataFromDate, "
+    "CONVERT(varchar(10), pm.DataToDate, 120) AS DataToDate, "
+    "(SELECT TOP 1 p0.MONo FROM app.tPlanMaster p0 "
+    " WHERE p0.PlanMaster_guid = pm.SplitFromPlan_guid) AS SplitFromMONo, "
+    "(SELECT TOP 1 p1.MONo FROM app.tPlanMaster p1 "
+    " WHERE p1.SplitFromPlan_guid = pm.PlanMaster_guid) AS SplitToMONo"
+)
+
+
 @router.get("/api/plan")
 def api_plan_list():
     rows = db.query(
@@ -704,7 +721,8 @@ def api_plan_list():
         "dr.DMKT, dr.PhanLoaiDH, dr.LDBienChe, dr.LuyKeChuyenTiep, dr.Notes AS DemandNotes, "
         "ISNULL(dr.[Status], 'active') AS DemandStatus, "
         "pm.CreatedBy, "
-        "CONVERT(varchar(19), pm.CreatedAt, 120) AS CreatedAt "
+        "CONVERT(varchar(19), pm.CreatedAt, 120) AS CreatedAt, "
+        f"{_SPLIT_COLS} "
         "FROM app.tPlanMaster pm "
         "LEFT JOIN app.tDemandRoot dr ON dr.NhuCauMe = pm.NhuCauMe "
         "ORDER BY pm.FirstHangDate DESC, pm.[LineNo], pm.SoDonHang"
@@ -907,15 +925,228 @@ def api_plan_update(guid: str, body: PlanUpdate, user: dict = Depends(auth.requi
 
 @router.delete("/api/plan/{guid}")
 def api_plan_delete(guid: str):
+    split_parent = None
     with db.get_conn() as conn:
         cur = conn.cursor()
+        child = cur.execute(
+            "SELECT TOP 1 MONo FROM app.tPlanMaster WHERE SplitFromPlan_guid = ?", (guid,)
+        ).fetchone()
+        if child:
+            raise HTTPException(
+                400, f"Kế hoạch này đã tách sang `{child[0]}`. Xoá kế hoạch `{child[0]}` trước.")
+        row = cur.execute(
+            "SELECT SplitFromPlan_guid, DataToDate, NhuCauMe FROM app.tPlanMaster "
+            "WHERE PlanMaster_guid = ?", (guid,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Plan không tồn tại")
+        split_parent, data_to, nhu_cau_me = row[0], row[1], row[2]
+        cur.execute("BEGIN TRAN")
         # tPlanPO có ON DELETE CASCADE → tự xoá theo
         cur.execute("DELETE FROM app.tPlanMaster WHERE PlanMaster_guid = ?", (guid,))
-        if cur.rowcount == 0:
-            raise HTTPException(404, "Plan không tồn tại")
+        if split_parent:
+            # Huỷ tách: kế hoạch trước nhận lại khoảng ngày + mở lại nhu cầu mẹ.
+            cur.execute(
+                "UPDATE app.tPlanMaster SET DataToDate = ?, UpdatedAt = SYSDATETIME() "
+                "WHERE PlanMaster_guid = ?", (data_to, split_parent))
+            cur.execute(
+                "UPDATE dr SET [Status] = 'active', UpdatedAt = SYSDATETIME() "
+                "FROM app.tDemandRoot dr JOIN app.tPlanMaster pm ON pm.NhuCauMe = dr.NhuCauMe "
+                "WHERE pm.PlanMaster_guid = ?", (split_parent,))
+        cur.execute("COMMIT TRAN")
+    if split_parent and nhu_cau_me:
+        _drop_orphan_split_demand(nhu_cau_me)
+    mes_scope.clear_cache()
     _clear_plan_candidate_cache()
     _background_sync_plan_to_qlcl()
     return {"ok": True}
+
+
+def _drop_orphan_split_demand(nhu_cau_me: str) -> None:
+    """Xoá nhu cầu mẹ do tách tạo ra khi không còn kế hoạch nào (giữ lại nếu đã có báo cáo bệt)."""
+    try:
+        with db.get_conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "IF NOT EXISTS (SELECT 1 FROM app.tPlanMaster WHERE NhuCauMe = ?) "
+                "AND NOT EXISTS (SELECT 1 FROM app.tFlatReport r JOIN app.tFlatOperation o "
+                "                ON o.ID = r.OperationID WHERE o.NhuCauMe = ?) "
+                "BEGIN "
+                "  DELETE FROM app.tClusterStationConfig WHERE NhuCauMe = ?; "
+                "  DELETE FROM app.tFlatOperation WHERE NhuCauMe = ?; "
+                "  DELETE FROM app.tDemandRoot WHERE NhuCauMe = ?; "
+                "END",
+                (nhu_cau_me,) * 5,
+            )
+    except Exception:  # noqa: BLE001 — còn dữ liệu tham chiếu thì giữ nhu cầu mẹ
+        logger.warning("Không xoá được nhu cầu mẹ tách %s", nhu_cau_me, exc_info=True)
+
+
+class PlanSplitIn(AdminModel):
+    split_date: date = Field(..., alias="SplitDate")
+    new_mono: str = Field(..., alias="NewMONo", min_length=1, max_length=100)
+    new_nhu_cau_me: str = Field(..., alias="NewNhuCauMe", min_length=1, max_length=100)
+    new_style_no: str = Field(..., alias="NewStyleNo", min_length=1, max_length=50)
+    slkh: int = Field(..., alias="SLKH", gt=0)
+    daily_aim: Optional[int] = Field(None, alias="DailyAim", gt=0)
+    customer: Optional[str] = Field(None, alias="Customer", max_length=200)
+    notes: Optional[str] = Field(None, alias="Notes", max_length=500)
+
+
+@router.post("/api/plan/{guid}/split")
+def api_plan_split(guid: str, body: PlanSplitIn, user: dict = Depends(auth.require_admin)):
+    """Tách nhu cầu mẹ: kế hoạch A (MONo MSD X) → kế hoạch B nối tiếp trên cùng X.
+
+    B dùng lại định mức / phân loại / LĐ / tổ / 6 cụm (+ công đoạn bệt) của A,
+    mang mã hàng + MONo hiển thị + nhu cầu mẹ mới, sở hữu scan từ ngày tách.
+    A giữ scan tới ngày tách − 1 và được đánh dấu kết thúc. Tách tiếp B → C được.
+    """
+    new_mono = body.new_mono.strip()
+    new_demand = body.new_nhu_cau_me.strip()
+    new_style = body.new_style_no.strip()
+    if not new_mono or not new_demand or not new_style:
+        raise HTTPException(422, "Cần nhập MONo hiển thị, nhu cầu mẹ và mã hàng mới.")
+    if new_mono.startswith("FLAT:"):
+        raise HTTPException(422, "MONo hiển thị không được bắt đầu bằng FLAT:")
+
+    rows = db.query(
+        f"SELECT pm.PlanMaster_guid, pm.MONo, pm.[LineNo] AS LineNoOut, pm.FirstHangDate, "
+        f"pm.DailyAim, pm.Customer, pm.NhuCauMe, pm.LoaiHang, pm.DataFromDate, pm.DataToDate, "
+        f"{mes_scope.mes_mono_sql('pm')} AS MesMONo, "
+        f"dr.DMKT, dr.PhanLoaiDH, dr.LDBienChe, dr.Notes AS DemandNotes, "
+        f"ISNULL(dr.TrackFlatLine, 0) AS TrackFlatLine "
+        f"FROM app.tPlanMaster pm LEFT JOIN app.tDemandRoot dr ON dr.NhuCauMe = pm.NhuCauMe "
+        f"WHERE pm.PlanMaster_guid = ?",
+        (guid,),
+    )
+    if not rows:
+        raise HTTPException(404, "Plan không tồn tại")
+    a = rows[0]
+    if not a["NhuCauMe"] or a["DMKT"] is None:
+        raise HTTPException(400, "Kế hoạch chưa gắn nhu cầu mẹ, không tách được.")
+    if a["DataToDate"] is not None:
+        nxt = db.query("SELECT TOP 1 MONo FROM app.tPlanMaster WHERE SplitFromPlan_guid = ?", (guid,))
+        raise HTTPException(
+            400, f"Kế hoạch này đã tách sang `{nxt[0]['MONo'] if nxt else '?'}`. "
+                 "Muốn tách tiếp thì tách từ kế hoạch sau cùng.")
+    floor = max(d for d in (mes_scope._as_date(a["FirstHangDate"]),
+                            mes_scope._as_date(a["DataFromDate"])) if d is not None)
+    if body.split_date <= floor:
+        raise HTTPException(
+            422, f"Ngày rải chuyền mới phải sau ngày {floor.strftime('%d/%m/%Y')} của kế hoạch hiện tại.")
+    if db.query("SELECT 1 FROM app.tPlanMaster WHERE MONo = ? OR SoDonHang = ?", (new_mono, new_demand)):
+        raise HTTPException(400, f"MONo `{new_mono}` hoặc nhu cầu `{new_demand}` đã có kế hoạch.")
+    if db.query("SELECT TOP 1 1 AS X FROM {MES_DB}.dbo.tMOM WHERE MONo = ?", (new_mono,)):
+        raise HTTPException(400, f"`{new_mono}` là một MONo thật dưới MSD — hãy đặt tên hiển thị khác.")
+
+    new_guid = uuid.uuid4()
+    actor = _actor_id(user)
+    cur = None
+    try:
+        with db.get_conn() as conn:
+            cur = conn.cursor()
+            cur.execute("BEGIN TRAN")
+            existing = cur.execute(
+                "SELECT 1 FROM app.tDemandRoot WHERE NhuCauMe = ?", (new_demand,)
+            ).fetchone()
+            if existing:
+                if cur.execute("SELECT 1 FROM app.tPlanMaster WHERE NhuCauMe = ?",
+                               (new_demand,)).fetchone():
+                    cur.execute("ROLLBACK TRAN")
+                    raise HTTPException(400, f"Nhu cầu mẹ `{new_demand}` đã tồn tại.")
+                # Nhu cầu mẹ rỗng (vd lần tách trước đã huỷ): làm mới lại.
+                cur.execute("DELETE FROM app.tClusterStationConfig WHERE NhuCauMe = ?", (new_demand,))
+                cur.execute(
+                    "UPDATE app.tDemandRoot SET StyleNo=?, DMKT=?, PhanLoaiDH=?, [LineNo]=?, "
+                    "LDBienChe=?, LuyKeChuyenTiep=0, Notes=?, [Status]='active', Source=NULL, "
+                    "TrackFlatLine=?, UpdatedAt=SYSDATETIME(), UpdatedBy=? WHERE NhuCauMe=?",
+                    (new_style, a["DMKT"], a["PhanLoaiDH"], a["LineNoOut"], a["LDBienChe"],
+                     a["DemandNotes"], a["TrackFlatLine"], actor, new_demand),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO app.tDemandRoot (NhuCauMe, StyleNo, DMKT, PhanLoaiDH, [LineNo], "
+                    "LDBienChe, LuyKeChuyenTiep, Notes, TrackFlatLine, CreatedBy) "
+                    "VALUES (?,?,?,?,?,?,0,?,?,?)",
+                    (new_demand, new_style, a["DMKT"], a["PhanLoaiDH"], a["LineNoOut"],
+                     a["LDBienChe"], a["DemandNotes"], a["TrackFlatLine"], actor),
+                )
+
+            # Công đoạn chuyền bệt: copy sang nhu cầu mới, cụm trỏ -ID cũ → -ID mới.
+            flat_map: dict[int, int] = {}
+            existing_ops = {
+                (r[0], r[1]): r[2] for r in cur.execute(
+                    "SELECT Name, SortOrder, ID FROM app.tFlatOperation WHERE NhuCauMe = ?",
+                    (new_demand,)).fetchall()
+            }
+            for op_id, name, sort_order, is_active in cur.execute(
+                "SELECT ID, Name, SortOrder, IsActive FROM app.tFlatOperation "
+                "WHERE NhuCauMe = ? ORDER BY SortOrder, ID", (a["NhuCauMe"],)
+            ).fetchall():
+                reuse = existing_ops.get((name, sort_order))
+                if reuse:
+                    flat_map[int(op_id)] = int(reuse)
+                    continue
+                cur.execute(
+                    "INSERT INTO app.tFlatOperation (NhuCauMe, Name, SortOrder, IsActive) "
+                    "OUTPUT INSERTED.ID VALUES (?,?,?,?)",
+                    (new_demand, name, sort_order, is_active),
+                )
+                flat_map[int(op_id)] = int(cur.fetchone()[0])
+
+            for order, odr, label, role in cur.execute(
+                "SELECT ClusterOrder, RouteStepOdr, GroupLabel, Role "
+                "FROM app.tClusterStationConfig WHERE NhuCauMe = ? ORDER BY ClusterOrder",
+                (a["NhuCauMe"],),
+            ).fetchall():
+                odr = int(odr)
+                if odr < 0:
+                    if -odr not in flat_map:
+                        continue
+                    odr = -flat_map[-odr]
+                cur.execute(
+                    "INSERT INTO app.tClusterStationConfig "
+                    "(NhuCauMe, ClusterOrder, RouteStepOdr, GroupLabel, Role, CreatedBy) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (new_demand, order, odr, label, role, actor),
+                )
+
+            cur.execute(
+                "INSERT INTO app.tPlanMaster "
+                "(PlanMaster_guid, MONo, SoDonHang, StyleNo, [LineNo], FirstHangDate, SLKH, "
+                "DailyAim, Customer, NhuCauMe, LoaiHang, Notes, CreatedBy, "
+                "MesMONo, DataFromDate, SplitFromPlan_guid) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (new_guid, new_mono, new_demand, new_style, a["LineNoOut"], body.split_date,
+                 body.slkh, body.daily_aim or a["DailyAim"],
+                 (body.customer or "").strip() or a["Customer"], new_demand, a["LoaiHang"],
+                 body.notes, actor, a["MesMONo"], body.split_date, guid),
+            )
+            cur.execute(
+                "UPDATE app.tPlanMaster SET DataToDate = ?, UpdatedAt = SYSDATETIME(), UpdatedBy = ? "
+                "WHERE PlanMaster_guid = ?",
+                (body.split_date - timedelta(days=1), actor, guid),
+            )
+            cur.execute(
+                "UPDATE app.tDemandRoot SET [Status] = 'finished', UpdatedAt = SYSDATETIME(), "
+                "UpdatedBy = ? WHERE NhuCauMe = ?",
+                (actor, a["NhuCauMe"]),
+            )
+            cur.execute("COMMIT TRAN")
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        try:
+            if cur is not None:
+                cur.execute("IF @@TRANCOUNT > 0 ROLLBACK TRAN")
+        except Exception:
+            pass
+        raise HTTPException(400, f"Tách thất bại: {exc}") from exc
+    mes_scope.clear_cache()
+    _clear_plan_candidate_cache()
+    # Đồng bộ toàn bộ: A kết thúc + B mới, phân công QC của cả A và B đổi theo khoảng ngày.
+    _background_sync_plan_to_qlcl()
+    return {"ok": True, "guid": str(new_guid), "MONo": new_mono, "NhuCauMe": new_demand}
 
 
 # --- Proxy API: lấy danh mục loại hàng từ QLCL ---
@@ -1115,21 +1346,37 @@ def _push_one_date_to_qlcl(work_date: str, mono_qty: dict[str, int]) -> dict:
         return json.loads(resp.read())
 
 
+def _mes_output_by_plan(since_date: str | None = None) -> dict[tuple[str, str], int]:
+    """Sản lượng (MONo app, ngày) — MONo MSD của kế hoạch tách chia theo khoảng ngày."""
+    windows = mes_scope.plan_windows()
+    if not windows:
+        return {}
+    mes_rows = _query_mes_output(sorted({w["MesMONo"] for w in windows}), since_date=since_date)
+    out: dict[tuple[str, str], int] = {}
+    for r in mes_rows:
+        work_date = str(r["work_date"])
+        owner = mes_scope.owner_of(windows, str(r["MONo"]).strip(), date.fromisoformat(work_date))
+        if owner:
+            key = (owner, work_date)
+            out[key] = out.get(key, 0) + int(r["Qty"])
+    return out
+
+
+def _with_stale_zeros(mes_data: dict[tuple[str, str], int],
+                      synced_data: dict[tuple[str, str], int]) -> dict[tuple[str, str], int]:
+    """Ngày đã đẩy số > 0 nhưng nay không còn thuộc MONo đó (vd sau khi tách) → đẩy 0."""
+    merged = dict(mes_data)
+    for key, qty in synced_data.items():
+        if key not in merged and qty:
+            merged[key] = 0
+    return merged
+
+
 def _push_output_incremental(lookback_days: int = 1) -> dict:
     """Push only changed output data for recent dates to QLCL."""
-    mono_rows = db.query(
-        "SELECT MONo FROM app.tPlanMaster WHERE MONo IS NOT NULL AND MONo <> ''"
-    )
-    monos = [str(r["MONo"]).strip() for r in mono_rows if str(r["MONo"]).strip()]
-    if not monos:
-        return {"dates_checked": 0, "dates_pushed": 0, "errors": []}
-
     since = (date.today() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
 
-    mes_rows = _query_mes_output(monos, since_date=since)
-    mes_data: dict[tuple[str, str], int] = {}
-    for r in mes_rows:
-        mes_data[(str(r["MONo"]), str(r["work_date"]))] = int(r["Qty"])
+    mes_data = _mes_output_by_plan(since_date=since)
 
     synced_rows = db.query(
         "SELECT MONo, CONVERT(VARCHAR(10), WorkDate, 120) AS WorkDate, LastQty "
@@ -1139,6 +1386,9 @@ def _push_output_incremental(lookback_days: int = 1) -> dict:
     synced_data: dict[tuple[str, str], int] = {}
     for r in synced_rows:
         synced_data[(str(r["MONo"]), str(r["WorkDate"])) ] = int(r["LastQty"])
+    mes_data = _with_stale_zeros(mes_data, synced_data)
+    if not mes_data:
+        return {"dates_checked": 0, "dates_pushed": 0, "errors": []}
 
     changed_by_date: dict[str, dict[str, int]] = {}
     for (mono, work_date), qty in mes_data.items():
@@ -1168,23 +1418,11 @@ def _push_output_incremental(lookback_days: int = 1) -> dict:
 
 
 def _backfill_output_to_qlcl(monos: list[str] | None = None) -> dict:
-    """One-time push of ALL historical output data to QLCL. Idempotent."""
-    if monos is None:
-        mono_rows = db.query(
-            "SELECT MONo FROM app.tPlanMaster WHERE MONo IS NOT NULL AND MONo <> ''"
-        )
-        monos = [str(r["MONo"]).strip() for r in mono_rows if str(r["MONo"]).strip()]
-    if not monos:
-        return {"total_dates": 0, "pushed_ok": 0, "pushed_fail": 0, "already_synced": 0}
+    """One-time push of ALL historical output data to QLCL. Idempotent.
 
-    mes_rows = _query_mes_output(monos)
-    mes_by_date: dict[str, dict[str, int]] = {}
-    for r in mes_rows:
-        d = str(r["work_date"])
-        if d not in mes_by_date:
-            mes_by_date[d] = {}
-        mes_by_date[d][str(r["MONo"])] = int(r["Qty"])
-
+    ``monos`` (MONo app) giới hạn danh sách đẩy; None = mọi kế hoạch.
+    """
+    wanted = {str(m).strip() for m in monos} if monos is not None else None
     synced_rows = db.query(
         "SELECT MONo, CONVERT(VARCHAR(10), WorkDate, 120) AS WorkDate, LastQty "
         "FROM app.tOutputSyncLog"
@@ -1192,6 +1430,15 @@ def _backfill_output_to_qlcl(monos: list[str] | None = None) -> dict:
     synced_data: dict[tuple[str, str], int] = {}
     for r in synced_rows:
         synced_data[(str(r["MONo"]), str(r["WorkDate"]))] = int(r["LastQty"])
+
+    mes_data = _with_stale_zeros(_mes_output_by_plan(), synced_data)
+    mes_by_date: dict[str, dict[str, int]] = {}
+    for (mono, d), qty in mes_data.items():
+        if wanted is not None and mono not in wanted:
+            continue
+        mes_by_date.setdefault(d, {})[mono] = qty
+    if not mes_by_date:
+        return {"total_dates": 0, "pushed_ok": 0, "pushed_fail": 0, "already_synced": 0}
 
     total_dates = len(mes_by_date)
     pushed_ok = 0
@@ -1298,8 +1545,11 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
     params = (plan_master_guid,) if plan_master_guid else ()
     plan_rows = db.query(
         f"""
-        SELECT PlanMaster_guid, MONo, NhuCauMe, [LineNo] AS LineNoOut
-        FROM app.tPlanMaster
+        SELECT PlanMaster_guid, MONo, NhuCauMe, [LineNo] AS LineNoOut,
+               {mes_scope.mes_mono_sql("pm")} AS MesMONo,
+               {mes_scope.window_sql("pm")[0]} AS DataFrom,
+               {mes_scope.window_sql("pm")[1]} AS DataTo
+        FROM app.tPlanMaster pm
         {where_clause}
         ORDER BY FirstHangDate DESC, CreatedAt DESC
         """,
@@ -1315,6 +1565,8 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
             root_mono = str(plan.get("MONo") or "").strip()
             if not root_mono:
                 continue
+            # Kế hoạch tách: đọc MONo MSD gốc, chỉ lấy ngày thuộc kế hoạch này.
+            mes_mono = str(plan.get("MesMONo") or root_mono).strip()
 
             rows = db.query(
                 """
@@ -1345,6 +1597,7 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
                 w
                 JOIN RouteSeq rs ON rs.SeqNo = w.SeqNo
                 WHERE w.MONo = ?
+                  AND w.ShtDate BETWEEN ? AND ?
                   AND EXISTS (
                       SELECT 1
                       FROM {MES_DB}.dbo.tStation st
@@ -1356,7 +1609,7 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
                   AND w.EmpName IS NOT NULL AND LTRIM(RTRIM(w.EmpName)) <> ''
                 GROUP BY w.MONo, w.WorkLine, w.StNo, rs.Odr, rs.SeqNo, rs.SeqName, w.EmpID, w.EmpName
                 """,
-                (root_mono, root_mono),
+                (mes_mono, mes_mono, plan["DataFrom"], plan["DataTo"]),
             )
 
             cur.execute(
@@ -1744,10 +1997,12 @@ _CLUSTER_GROUP_SQL = """
 
 
 def _resolve_canonical_mono(nhu_cau_me: str) -> Optional[str]:
-    """NhuCauMe = SoDonHang con đầu → lookup MONo của con đó."""
+    """NhuCauMe = SoDonHang con đầu → MONo MSD của con đó (kế hoạch tách: MONo gốc)."""
     rows = db.query(
-        "SELECT TOP 1 MONo FROM app.tPlanMaster WHERE SoDonHang = ?",
-        (nhu_cau_me,),
+        f"SELECT TOP 1 {mes_scope.mes_mono_sql('pm')} AS MONo FROM app.tPlanMaster pm "
+        "WHERE pm.SoDonHang = ? OR pm.NhuCauMe = ? "
+        "ORDER BY CASE WHEN pm.SoDonHang = ? THEN 0 ELSE 1 END",
+        (nhu_cau_me, nhu_cau_me, nhu_cau_me),
     )
     return rows[0]["MONo"] if rows else None
 

@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import qlcl_output_api
+from app import mes_scope, qlcl_output_api
 
 KEY = 'test-only-key'
 MONO = 'PL-26-351265-SS27-016'
@@ -23,6 +23,10 @@ class QLCLOutputApiTests(unittest.TestCase):
         key_patch = patch.object(qlcl_output_api, 'QLCL_API_KEY', KEY)
         key_patch.start()
         self.addCleanup(key_patch.stop)
+        # Kế hoạch thường: MONo MSD = MONo app, không giới hạn ngày.
+        scope_patch = patch.object(mes_scope, 'scope', side_effect=lambda m: mes_scope.MesScope(m))
+        self.scope = scope_patch.start()
+        self.addCleanup(scope_patch.stop)
 
     def get(self, key=KEY, **params):
         query = {'mono': MONO, 'date': '2026-11-26', **params}
@@ -51,6 +55,19 @@ class QLCLOutputApiTests(unittest.TestCase):
         self.assertEqual(response.json()['qty'], 0)
         query.assert_not_called()
         kcs.assert_not_called()
+
+    def test_slot_output_split_plan_reads_source_mono_within_window(self):
+        self.scope.side_effect = lambda m: mes_scope.MesScope('#352847', date(2026, 11, 20), None)
+        rows = [{'BeginTime': datetime(2026, 11, 26, 8, 0), 'Qty': 4}]
+        with patch('app.tv.db.query', return_value=rows) as query:
+            slots = qlcl_output_api.slot_output('#NEW-3', date(2026, 11, 26), (104, None))
+            self.assertEqual(slots[0]['qty'], 4)
+            self.assertEqual(query.call_args.args[1][0], '#352847')
+            # Trước ngày tách: không thuộc kế hoạch mới → 0, không đọc MSD.
+            query.reset_mock()
+            early = qlcl_output_api.slot_output('#NEW-3', date(2026, 11, 19), (104, None))
+        self.assertEqual(sum(s['qty'] for s in early), 0)
+        query.assert_not_called()
 
     def test_slot_output_buckets_by_begin_time(self):
         rows = [{'BeginTime': datetime(2026, 11, 26, h, m), 'Qty': q}

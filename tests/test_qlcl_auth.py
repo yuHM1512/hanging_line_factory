@@ -19,4 +19,5 @@ class QCAuthenticationTests(unittest.TestCase):
 
     def test_qlcl_failure_retains_unavailable_contract(self):
         with patch('app.tv.httpx.get', side_effect=RuntimeError('unavailable')):
-            self.assertEqual(_fetch_qlcl_tv3('#123',date(2026,9,15)), {'found':False})
+            # error=True: TV-3 phân biệt "mất kết nối QLCL" với "QLCL chưa có kế hoạch".
+            self.assertEqual(_fetch_qlcl_tv3('#123',date(2026,9,15)), {'found':False, 'error':True})

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import auth, db
+from . import auth, db, mes_scope
 from .settings import APP_UNIT
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -45,7 +45,10 @@ def _defect_total_kcs(plan_guid: str, sht_date: date) -> int:
     )
     if not mono_rows:
         return 0
-    mono = mono_rows[0]["MONo"]
+    sc = mes_scope.scope(mono_rows[0]["MONo"])
+    if not sc.covers(sht_date):
+        return 0
+    mono = sc.mono
     qc_filter = db.query(
         """SELECT TOP 1 rw.SeqNo, st.StNo
            FROM {MES_DB}.dbo.tRecentWork rw
@@ -274,7 +277,7 @@ def api_stations(
         FROM Groups g
         ORDER BY g.HeadOdr
         """,
-        (mono,),
+        (mes_scope.scope(mono).mono,),
     )
     if not rows:
         raise HTTPException(400, "Kế hoạch chưa có danh sách công đoạn")

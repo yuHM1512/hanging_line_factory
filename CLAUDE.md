@@ -289,7 +289,8 @@ Thêm migration mới: tạo file `0NN_<tên>.sql`, chạy `.\run.ps1 -Migrate`.
 2. **Không ghi vào MES_DB** — đó là DB nguồn của hệ thống nhà máy.
 3. **Admin router** (`admin.py`) rất lớn (~1700 dòng) — khi sửa, chú ý không làm vỡ `_do_sync_to_qlcl()` vì auto-sync thread dùng trực tiếp hàm này.
 4. **TV pages** không có authentication — đừng đưa thông tin nhạy cảm lên TV endpoints.
-5. **PLAN_CANDIDATE_START_DATE** trong admin.py hardcode `2026-04-18` — đây là ngày bắt đầu có dữ liệu thực tế của xưởng.
+5. **Tách nhu cầu mẹ (migration 024)**: một MONo MSD có thể thuộc nhiều kế hoạch nối tiếp (`tPlanMaster.MesMONo` + `DataFromDate`/`DataToDate`). Query MSD theo 1 kế hoạch phải đi qua `mes_scope.scope(mono)` (dùng `.mono` + `.clause()`); query gom nhiều kế hoạch dùng `mes_scope.mes_mono_sql()` / `window_sql()` / `owner_of()`. Không lọc `rw.MONo = <MONo app>` trực tiếp.
+6. **PLAN_CANDIDATE_START_DATE** trong admin.py hardcode `2026-04-18` — đây là ngày bắt đầu có dữ liệu thực tế của xưởng.
 
 ---
 

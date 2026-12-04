@@ -30,7 +30,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from . import auth, db, tv
+from . import auth, db, mes_scope, tv
 from .admin import QLCL_USER_AGENT
 from .settings import APP_UNIT
 
@@ -51,6 +51,9 @@ _running = False
 
 def _isoutput_qty(mono: str, the_date: date) -> int:
     """Số SP (ProInfo_guid) có IsOutput=1 trong ngày — dự phòng khi TV-1 ra 0."""
+    sc = mes_scope.scope(mono)
+    if not sc.covers(the_date):
+        return 0
     rows = db.query(
         """
         SELECT COUNT(DISTINCT rw.ProInfo_guid) AS Qty
@@ -59,7 +62,7 @@ def _isoutput_qty(mono: str, the_date: date) -> int:
           AND rw.IsOutput = 1 AND rw.ProInfo_guid IS NOT NULL
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         """,
-        (mono, the_date),
+        (sc.mono, the_date),
     )
     return int(rows[0]["Qty"] or 0) if rows else 0
 
@@ -75,6 +78,8 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
         plan_map.setdefault(str(p["MONo"]).strip(), p)
     if not plan_map:
         return []
+    # Kế hoạch tách: scan của MONo MSD gốc thuộc kế hoạch nào tuỳ theo ngày.
+    windows = mes_scope.plan_windows()
 
     active = db.query(
         """
@@ -86,11 +91,11 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
     )
     pairs: dict[str, list[date]] = {}
     for r in active:
-        mono = str(r["MONo"] or "").strip()
+        d = r["ShtDate"]
+        if isinstance(d, datetime):
+            d = d.date()
+        mono = mes_scope.owner_of(windows, str(r["MONo"] or "").strip(), d)
         if mono in plan_map:
-            d = r["ShtDate"]
-            if isinstance(d, datetime):
-                d = d.date()
             pairs.setdefault(mono, []).append(d)
 
     rows: list[dict] = []

@@ -24,7 +24,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.templating import Jinja2Templates
 
-from . import db
+from . import db, mes_scope
 from .admin import compute_end_date, get_holidays, parse_mono
 
 # --------------- QLCL response cache (TTL-based) ---------------
@@ -220,6 +220,8 @@ def api_tv_plans(line_no: Optional[int] = None):
     if line_no is not None:
         where += " AND pm.[LineNo] = ?"
         params.append(line_no)
+    mes_mono = mes_scope.mes_mono_sql("pm")
+    win_from, win_to = mes_scope.window_sql("pm")
     sql = f"""
         SELECT pm.MONo, pm.SoDonHang, pm.StyleNo, pm.[LineNo] AS LineNoOut,
                pm.NhuCauMe, pm.Customer,
@@ -229,9 +231,11 @@ def api_tv_plans(line_no: Optional[int] = None):
                (SELECT COUNT(*) FROM app.tClusterStationConfig c
                 WHERE c.NhuCauMe = pm.NhuCauMe) AS ClusterCount,
                CONVERT(varchar(10), (SELECT MIN(ShtDate) FROM {{MES_DB}}.dbo.tRecentWork
-                                     WHERE MONo = pm.MONo), 120) AS DataFrom,
+                                     WHERE MONo = {mes_mono}
+                                       AND ShtDate BETWEEN {win_from} AND {win_to}), 120) AS DataFrom,
                CONVERT(varchar(10), (SELECT MAX(ShtDate) FROM {{MES_DB}}.dbo.tRecentWork
-                                     WHERE MONo = pm.MONo), 120) AS DataTo
+                                     WHERE MONo = {mes_mono}
+                                       AND ShtDate BETWEEN {win_from} AND {win_to}), 120) AS DataTo
         FROM app.tPlanMaster pm
         OUTER APPLY (
             SELECT SUM(pa.DeltaQty) AS AdjustmentQty
@@ -396,7 +400,7 @@ def _resolve_route_step_to_station_guids(
         JOIN {MES_DB}.dbo.tRouteDT dt ON dt.RouteM_guid = s.RouteM_guid AND dt.SeqNo = s.SeqNo
         WHERE s.HeadOdr = ?
         """,
-        (mono, route_step_odr),
+        (mes_scope.scope(mono).mono, route_step_odr),
     )
     return [r["Station_guid"] for r in rows]
 
@@ -416,13 +420,17 @@ def _scan_count_for_cluster(
     """
     where_date = ""
     seq_filter = "AND IsCombine = 0" if head_only else ""
-    params: list[Any] = [mono, route_step_odr, mono]
+    sc = mes_scope.scope(mono)
+    params: list[Any] = [sc.mono, route_step_odr, sc.mono]
     if from_date and to_date:
         where_date = "AND rw.ShtDate BETWEEN ? AND ?"
         params.extend([from_date, to_date])
     elif to_date:
         where_date = "AND rw.ShtDate <= ?"
         params.append(to_date)
+    win_sql, win_params = sc.clause()
+    where_date += win_sql
+    params.extend(win_params)
 
     rows = db.query(
         f"""
@@ -484,7 +492,7 @@ def _last_cluster_route_odrs(plan: dict, mono: str) -> list[int]:
             )
             SELECT DISTINCT Odr FROM Steps WHERE HeadOdr = ?
             """,
-            (mono, route_step_odr),
+            (mes_scope.scope(mono).mono, route_step_odr),
         )
         return sorted(int(r["Odr"]) for r in rows) or [route_step_odr]
     if route_step_odr < 0:
@@ -500,7 +508,7 @@ def _last_cluster_route_odrs(plan: dict, mono: str) -> list[int]:
         JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
         WHERE mm.MONo = ? AND ds.SeqNo = ?
         """,
-        (mono, qc_seq),
+        (mes_scope.scope(mono).mono, qc_seq),
     )
     return sorted(int(r["Odr"]) for r in rows)
 
@@ -527,6 +535,9 @@ def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: 
         return _hourly_actual(mono, the_date)
 
     route_step_odr = last_cluster["RouteStepOdr"]
+    sc = mes_scope.scope(mono)
+    if not sc.covers(the_date):
+        return {i: 0 for i in range(1, 6)}
     seq_nos = db.query(
         """
         ;WITH Steps AS (
@@ -543,7 +554,7 @@ def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: 
         WHERE HeadOdr = ?
         ORDER BY Odr DESC, SeqNo DESC
         """,
-        (mono, route_step_odr),
+        (sc.mono, route_step_odr),
     )
     if not seq_nos:
         return {i: 0 for i in range(1, 6)}
@@ -559,7 +570,7 @@ def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: 
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         GROUP BY rw.BeginTime
         """,
-        (mono, tail_seq_no, the_date),
+        (sc.mono, tail_seq_no, the_date),
     )
 
     # Bucket by the tail SeqNo so the slot represents when output leaves this cluster.
@@ -585,7 +596,7 @@ def _last_qc_filter(mono: str) -> tuple:
            JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
            WHERE st.StRole = 13 AND rw.MONo = ?
            ORDER BY rw.SeqNo DESC, st.StNo DESC""",
-        (mono,),
+        (mes_scope.scope(mono).mono,),
     )
     if not rows:
         return (None, None)
@@ -632,7 +643,7 @@ def _cluster6_qc_filter(mono: str, route_step_odr: int) -> tuple:
         GROUP BY rw.SeqNo, cs.Odr
         ORDER BY cs.Odr DESC
         """,
-        (mono, route_step_odr, mono),
+        (mes_scope.scope(mono).mono, route_step_odr, mes_scope.scope(mono).mono),
     )
     result = (rows[0]["SeqNo"], None) if rows else (None, None)
     _CLUSTER6_QC_CACHE[key] = (now, result)
@@ -672,7 +683,8 @@ def _hourly_actual(mono: str, the_date: date) -> dict[int, int]:
     hoặc dữ liệu không hợp lệ), tránh hiển thị sản lượng ở slot chưa đến giờ.
     """
     qc_seq, qc_stno = _last_qc_filter(mono)
-    if qc_seq is None:
+    sc = mes_scope.scope(mono)
+    if qc_seq is None or not sc.covers(the_date):
         return {i: 0 for i in range(1, 6)}
     rows = db.query(
         """
@@ -684,7 +696,7 @@ def _hourly_actual(mono: str, the_date: date) -> dict[int, int]:
           AND rw.QcOdr = 0
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         """,
-        (qc_seq, qc_stno, mono, the_date),
+        (qc_seq, qc_stno, sc.mono, the_date),
     )
     # Slot ranges:
     #   1: 07:30 → 09:30
@@ -798,7 +810,8 @@ def _kcs_defective_hourly(mono: str, the_date: date) -> dict[int, int]:
     theo khung giờ BeginTime.
     """
     qc_seq, qc_stno = _last_qc_filter(mono)
-    if qc_seq is None:
+    sc = mes_scope.scope(mono)
+    if qc_seq is None or not sc.covers(the_date):
         return {i: 0 for i in range(1, 6)}
     rows = db.query(
         """
@@ -810,7 +823,7 @@ def _kcs_defective_hourly(mono: str, the_date: date) -> dict[int, int]:
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
           AND rw.DefectiveQty > 0
         """,
-        (qc_seq, qc_stno, mono, the_date),
+        (qc_seq, qc_stno, sc.mono, the_date),
     )
     counts = {i: 0 for i in range(1, 6)}
     for r in rows:
@@ -878,10 +891,12 @@ def _output_kcs(mono: str, from_date: Optional[date], to_date: date,
     if qc_seq is None:
         return {"Qty": 0, "Def": 0}
     st_sql, st_params = _station_clause(qc_stno)
+    sc = mes_scope.scope(mono)
+    win_sql, win_params = sc.clause()
     where = ("rw.MONo = ? AND rw.SeqNo = ?" + st_sql +
              " AND rw.QcOdr = 0"
-             " AND CAST(rw.BeginTime AS DATE) = rw.ShtDate")
-    params: list[Any] = [mono, qc_seq, *st_params]
+             " AND CAST(rw.BeginTime AS DATE) = rw.ShtDate" + win_sql)
+    params: list[Any] = [sc.mono, qc_seq, *st_params, *win_params]
     if from_date:
         where += " AND rw.ShtDate BETWEEN ? AND ?"
         params.extend([from_date, to_date])
@@ -914,6 +929,8 @@ def _kcs_bulk(mono: str, the_date: date, qc_filter: Optional[tuple] = None) -> d
         return {"cum": {"Qty": 0, "Def": 0}, "today": {"Qty": 0, "Def": 0},
                 "last_day_output": 0, "hourly": {i: 0 for i in range(1, 6)}}
     st_sql, st_params = _station_clause(qc_stno)
+    sc = mes_scope.scope(mono)
+    win_sql, win_params = sc.clause()
     rows = db.query(
         f"""
         SELECT rw.ShtDate, rw.BeginTime,
@@ -921,12 +938,12 @@ def _kcs_bulk(mono: str, the_date: date, qc_filter: Optional[tuple] = None) -> d
         FROM {{MES_DB}}.dbo.tRecentWork rw
         INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
         WHERE rw.SeqNo = ?{st_sql}
-          AND rw.MONo = ? AND rw.ShtDate <= ?
+          AND rw.MONo = ? AND rw.ShtDate <= ?{win_sql}
           AND rw.QcOdr = 0
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         GROUP BY rw.ShtDate, rw.BeginTime
         """,
-        (qc_seq, *st_params, mono, the_date),
+        (qc_seq, *st_params, sc.mono, the_date, *win_params),
     )
     cum_qty = 0
     cum_def = 0
@@ -972,7 +989,8 @@ def _workers_count(
        2. LDBienChe từ NhuCauMe (mặc định cho mọi ngày của plan)
        3. Last resort: COUNT(DISTINCT EmpID) từ tRecentWork
     """
-    line_no = parse_mono(mono)["LineNo"]
+    sc = mes_scope.scope(mono)
+    line_no = parse_mono(sc.mono)["LineNo"]
     if line_no:
         override = db.query(
             "SELECT Headcount FROM app.tDailyHeadcount WHERE ShtDate = ? AND [LineNo] = ?",
@@ -982,10 +1000,12 @@ def _workers_count(
             return int(override[0]["Headcount"])
     if ld_bien_che:
         return int(ld_bien_che)
+    if not sc.covers(the_date):
+        return 0
     rows = db.query(
         "SELECT COUNT(DISTINCT EmpID) AS N FROM {MES_DB}.dbo.tRecentWork "
         "WHERE MONo = ? AND ShtDate = ?",
-        (mono, the_date),
+        (sc.mono, the_date),
     )
     return int(rows[0]["N"]) if rows else 0
 
@@ -1274,7 +1294,7 @@ def api_tv1_qc(
     # qc = _fetch_qlcl_tv3(mono, the_date)
     # total_loi = qc.get("total_loi", 0) if qc.get("found") else 0
     from .hanging_sheet import tv3_quality
-    q, _ = tv3_quality(mono, the_date, parse_mono(mono)["LineNo"])
+    q, _ = tv3_quality(mono, the_date, parse_mono(mes_scope.scope(mono).mono)["LineNo"])
     total_loi = q["defects_day"]
     if total_loi is None:
         return {}  # chưa gán / chưa có báo cáo: giữ ô tỉ lệ lỗi trống thay vì báo 0%
@@ -1435,7 +1455,8 @@ def _api_tv3_qlcl(mono: str, the_date: date):
 
     # Xác định slot hiện tại từ scan KCS gần nhất
     qc_seq_tv3, qc_stno_tv3 = _last_qc_filter(mono)
-    recent_scan_row = db.query(
+    sc = mes_scope.scope(mono)
+    recent_scan_row = [] if not sc.covers(the_date) else db.query(
         """
         SELECT MAX(rw.BeginTime) AS BT
         FROM {MES_DB}.dbo.tRecentWork rw
@@ -1444,7 +1465,7 @@ def _api_tv3_qlcl(mono: str, the_date: date):
           AND rw.MONo = ? AND rw.ShtDate = ?
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         """,
-        (qc_seq_tv3, qc_stno_tv3, mono, the_date),
+        (qc_seq_tv3, qc_stno_tv3, sc.mono, the_date),
     )
     last_scan_bt = recent_scan_row[0]["BT"] if recent_scan_row else None
     current_slot = _slot_from_time(last_scan_bt)
@@ -1565,18 +1586,20 @@ def _kcs_daily_for_me(nhu_cau_me_id: str, mono_list: list[str],
         if qc_seq is None:
             continue
         st_sql, st_params = _station_clause(qc_stno)
+        sc = mes_scope.scope(mono)
+        win_sql, win_params = sc.clause()
         rows = db.query(
             f"""
             SELECT rw.ShtDate, ISNULL(SUM(rw.Qty), 0) AS Q
             FROM {{MES_DB}}.dbo.tRecentWork rw
             INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
             WHERE rw.MONo = ? AND rw.SeqNo = ?{st_sql}
-              AND rw.ShtDate >= ?
+              AND rw.ShtDate >= ?{win_sql}
               AND rw.QcOdr = 0
               AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
             GROUP BY rw.ShtDate
             """,
-            (mono, qc_seq, *st_params, from_date),
+            (sc.mono, qc_seq, *st_params, from_date, *win_params),
         )
         for r in rows:
             d = _as_date(r["ShtDate"])
@@ -1613,7 +1636,11 @@ def _workers_for_me_day(
     )
     if not monos:
         return 0
-    mono_list = [r["MONo"] for r in monos]
+    # Kế hoạch tách: MONo MSD gốc, chỉ tính ngày nằm trong khoảng dữ liệu của kế hoạch.
+    scopes = [mes_scope.scope(r["MONo"]) for r in monos]
+    mono_list = sorted({sc.mono for sc in scopes if sc.covers(the_date)})
+    if not mono_list:
+        return 0
     placeholders = ",".join(["?"] * len(mono_list))
     rows = db.query(
         f"SELECT COUNT(DISTINCT EmpID) AS N FROM {{MES_DB}}.dbo.tRecentWork "

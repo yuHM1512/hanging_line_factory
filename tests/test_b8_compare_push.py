@@ -6,10 +6,15 @@ from unittest.mock import patch
 from app import b8_compare_push as push
 
 
+PLANS = [{"MONo": "#352847", "StyleNo": "352847", "LineNoOut": 3, "MesMONo": "#352847",
+          "DataFromDate": None, "DataToDate": None},
+         {"MONo": "#382621", "StyleNo": "382621", "LineNoOut": 1, "MesMONo": "#382621",
+          "DataFromDate": None, "DataToDate": None}]
+
+
 def fake_query(sql, params=None, **kw):
     if "tPlanMaster" in sql:
-        return [{"MONo": "#352847", "StyleNo": "352847", "LineNoOut": 3},
-                {"MONo": "#382621", "StyleNo": "382621", "LineNoOut": 1}]
+        return [dict(p) for p in PLANS]
     # tRecentWork: MONo mẹ + MONo con (#352847-6 không có trong tPlanMaster -> bỏ)
     return [{"MONo": "#352847", "ShtDate": date(2026, 8, 10)},
             {"MONo": "#352847", "ShtDate": date(2026, 8, 11)},
@@ -34,6 +39,23 @@ class B8ComparePushTests(unittest.TestCase):
             sorted((r["mono"], r["ngay_sx"], r["qty"], r["line_no"], r["style_no"]) for r in rows),
             [("#352847", "2026-08-10", 168, 3, "352847"), ("#382621", "2026-08-10", 617, 1, "382621")],
         )
+
+    @patch.object(push, "_isoutput_qty", return_value=0)
+    @patch.object(push.tv, "_output_kcs", return_value={"Qty": 5, "Def": 0})
+    @patch.object(push.tv, "_tv1_qc_filter", return_value=(10, None))
+    def test_split_plan_takes_source_mono_days_from_split_date(self, *_):
+        # #352847 tách sang #NEW-3 từ 11/08: scan ngày 11 của MONo MSD #352847 thuộc #NEW-3.
+        split = [dict(PLANS[0], DataToDate=date(2026, 8, 10)),
+                 {"MONo": "#NEW-3", "StyleNo": "NEW", "LineNoOut": 3, "MesMONo": "#352847",
+                  "DataFromDate": date(2026, 8, 11), "DataToDate": None}]
+
+        def query(sql, params=None, **kw):
+            return [dict(p) for p in split] if "tPlanMaster" in sql else fake_query(sql, params)
+
+        with patch.object(push.db, "query", side_effect=query):
+            rows = push.collect_rows(date(2026, 8, 10), date(2026, 8, 11))
+        self.assertEqual(sorted((r["mono"], r["ngay_sx"], r["style_no"]) for r in rows),
+                         [("#352847", "2026-08-10", "352847"), ("#NEW-3", "2026-08-11", "NEW")])
 
     @patch.object(push.tv, "_output_kcs", return_value={"Qty": 0, "Def": 0})
     @patch.object(push.tv, "_tv1_qc_filter", return_value=("103", None))

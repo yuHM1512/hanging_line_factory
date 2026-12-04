@@ -16,6 +16,9 @@
   .btn-status.reopen:hover { background:#bbf7d0; }
   tr.row-finished td { opacity:0.55; }
   tr.row-finished td.col-action { opacity:1; }
+  .split-note { font-size:0.72rem; color:#5b4b8a; margin-top:2px; }
+  #modal-split .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0.75rem 1rem; }
+  #modal-split .copy-box { background:#f3f4f8; border-radius:0.5rem; padding:0.6rem 0.8rem; font-size:0.8rem; color:#424654; margin-bottom:1rem; }
 </style>
 
 <div class="tab-bar">
@@ -271,6 +274,64 @@
     </div>
   </div>
 </div>
+<!-- Modal: tách nhu cầu mẹ -->
+<div id="modal-split" style="display:none; position:fixed; inset:0; z-index:1000;
+     background:rgba(0,0,0,.45); align-items:center; justify-content:center;">
+  <form id="form-split" style="background:#fff; border-radius:1rem; padding:1.5rem 2rem;
+              width:92%; max-width:620px; box-shadow:0 8px 32px rgba(0,0,0,.2);">
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:0.75rem;">
+      <h3 style="margin:0; font-family:Manrope,sans-serif; font-size:1.05rem; color:#0b1c30;">
+        Tách nhu cầu mẹ — <span id="split-from-label"></span>
+      </h3>
+      <button type="button" data-split-close
+              style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#44464f; line-height:1;">✕</button>
+    </div>
+    <div class="copy-box" id="split-copy-info"></div>
+    <div class="grid2">
+      <label class="field" style="margin:0;">
+        <span class="field-label">Ngày rải chuyền mới *</span>
+        <input type="date" name="SplitDate" required />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">Mã hàng mới *</span>
+        <input type="text" name="NewStyleNo" required maxlength="50" autocomplete="off" />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">Tên MONo hiển thị mới *</span>
+        <input type="text" name="NewMONo" required maxlength="100" autocomplete="off" placeholder="vd #D200-5" />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">Nhu cầu mẹ mới *</span>
+        <input type="text" name="NewNhuCauMe" required maxlength="100" autocomplete="off" placeholder="vd #D200" />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">SLKH *</span>
+        <input type="number" name="SLKH" required min="1" step="1" />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">Aim/ngày</span>
+        <input type="number" name="DailyAim" min="1" step="1" />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">Khách hàng</span>
+        <input type="text" name="Customer" maxlength="200" autocomplete="off" />
+      </label>
+      <label class="field" style="margin:0;">
+        <span class="field-label">Ghi chú</span>
+        <input type="text" name="Notes" maxlength="500" autocomplete="off" />
+      </label>
+    </div>
+    <p class="muted small" style="margin:0.9rem 0 0;">
+      Từ ngày rải chuyền mới, số liệu MONo gốc dưới MSD tính cho nhu cầu mới (lũy kế bắt đầu từ 0);
+      nhu cầu hiện tại giữ số liệu đến hết ngày hôm trước và được đánh dấu <strong>Kết thúc</strong>.
+      Xoá kế hoạch mới = huỷ tách.
+    </p>
+    <div style="margin-top:1rem; display:flex; justify-content:flex-end; gap:0.5rem;">
+      <button type="button" class="btn btn-tertiary" data-split-close>Huỷ</button>
+      <button type="submit" class="btn btn-primary" id="split-submit">Tách</button>
+    </div>
+  </form>
+</div>
 {% endblock %}
 
 {% block page_scripts %}
@@ -467,6 +528,91 @@ function filteredPlans() {
   });
 }
 
+function fmtDate(iso) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function splitNote(r) {
+  const parts = [];
+  if (r.SplitFromMONo || (r.MesMONo && r.MesMONo !== r.MONo)) {
+    parts.push(`MSD: ${Admin.escape(r.MesMONo || '')}` +
+      (r.DataFromDate ? ` · từ ${fmtDate(r.DataFromDate)}` : '') +
+      (r.SplitFromMONo ? ` · tách từ ${Admin.escape(r.SplitFromMONo)}` : ''));
+  }
+  if (r.SplitToMONo) {
+    parts.push(`Đã tách sang ${Admin.escape(r.SplitToMONo)}` +
+      (r.DataToDate ? ` (số liệu đến ${fmtDate(r.DataToDate)})` : ''));
+  }
+  return parts.map(t => `<div class="split-note">${t}</div>`).join('');
+}
+
+let splitGuid = null;
+
+function openSplitModal(guid) {
+  const r = allPlans.find(p => p.PlanMaster_guid === guid);
+  if (!r) return;
+  splitGuid = guid;
+  const form = document.getElementById('form-split');
+  form.reset();
+  document.getElementById('split-from-label').textContent = `${r.NhuCauMe} · ${r.StyleNo}`;
+  const dmkt = r.DMKT != null ? Number(r.DMKT).toLocaleString('vi-VN') : '—';
+  document.getElementById('split-copy-info').innerHTML =
+    `Dùng lại từ <strong>${Admin.escape(r.MONo)}</strong>: Tổ ${r.LineNoOut} · ĐMKT ${dmkt} · ` +
+    `${Admin.escape(r.PhanLoaiDH || '—')} · LĐ biên chế ${r.LDBienChe ?? '—'} · cấu hình 6 cụm` +
+    ` (sửa lại được sau khi tách).`;
+  const today = new Date();
+  const iso = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  form.SplitDate.value = iso;
+  form.Customer.value = r.Customer || '';
+  form.DailyAim.value = r.DailyAim || '';
+  document.getElementById('modal-split').style.display = 'flex';
+  form.NewStyleNo.focus();
+}
+
+function closeSplitModal() {
+  document.getElementById('modal-split').style.display = 'none';
+  splitGuid = null;
+}
+
+document.querySelectorAll('[data-split-close]').forEach(b => b.addEventListener('click', closeSplitModal));
+document.getElementById('modal-split').addEventListener('click', (e) => {
+  if (e.target.id === 'modal-split') closeSplitModal();
+});
+
+document.getElementById('form-split').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!splitGuid) return;
+  const form = e.target;
+  const r = allPlans.find(p => p.PlanMaster_guid === splitGuid) || {};
+  const body = {
+    SplitDate: form.SplitDate.value,
+    NewStyleNo: form.NewStyleNo.value.trim(),
+    NewMONo: form.NewMONo.value.trim(),
+    NewNhuCauMe: form.NewNhuCauMe.value.trim(),
+    SLKH: parseInt(form.SLKH.value, 10),
+    DailyAim: form.DailyAim.value ? parseInt(form.DailyAim.value, 10) : null,
+    Customer: form.Customer.value.trim() || null,
+    Notes: form.Notes.value.trim() || null,
+  };
+  const msg = `Tách "${r.NhuCauMe}" (${r.StyleNo}) → "${body.NewNhuCauMe}" (${body.NewStyleNo}) từ ngày ${fmtDate(body.SplitDate)}?\n` +
+    `Nhu cầu "${r.NhuCauMe}" sẽ được đánh dấu Kết thúc.`;
+  if (!confirm(msg)) return;
+  const btn = document.getElementById('split-submit');
+  btn.disabled = true;
+  try {
+    await Admin.fetchJSON(`${API}/${splitGuid}/split`, { method: 'POST', body: JSON.stringify(body) });
+    Admin.toast(`Đã tách sang "${body.NewMONo}".`, 'ok');
+    closeSplitModal();
+    await loadPlans();
+  } catch (err) {
+    Admin.toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 function renderPlans(rows) {
   const tbody = document.querySelector('#tbl-plans tbody');
   const activeCount = allPlans.filter(r => (r.DemandStatus || 'active') === 'active').length;
@@ -489,7 +635,7 @@ function renderPlans(rows) {
     return `
       <tr class="${finished ? 'row-finished' : ''}">
         <td><strong>${Admin.escape(r.SoDonHang)}</strong>
-            <div class="muted small">${Admin.escape(r.MONo)}</div></td>
+            <div class="muted small">${Admin.escape(r.MONo)}</div>${splitNote(r)}</td>
         <td>${Admin.escape(r.StyleNo)}</td>
         <td>Tổ ${r.LineNoOut}</td>
         <td>${Admin.escape(r.Customer || '')}</td>
@@ -529,6 +675,10 @@ function renderPlans(rows) {
               <span class="material-symbols-outlined" style="font-size:18px;">group</span>
               <span>Đồng bộ nhân sự</span>
             </button>
+            ${r.NhuCauMe && !r.DataToDate ? `<button type="button" data-split="${r.PlanMaster_guid}" style="width:100%; display:flex; align-items:center; gap:10px; border:none; background:transparent; padding:10px 12px; border-radius:10px; text-align:left; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:18px;">call_split</span>
+              <span>Tách nhu cầu mẹ (mã hàng mới)</span>
+            </button>` : ''}
             <button type="button" data-edit="${r.PlanMaster_guid}" style="width:100%; display:flex; align-items:center; gap:10px; border:none; background:transparent; padding:10px 12px; border-radius:10px; text-align:left; cursor:pointer;">
               <span class="material-symbols-outlined" style="font-size:18px;">edit</span>
               <span>Sửa nhu cầu mẹ</span>
@@ -941,6 +1091,12 @@ document.querySelector('#tbl-plans').addEventListener('click', async (e) => {
         menu.style.display = 'none';
       }
     });
+    return;
+  }
+  const splitBtn = e.target.closest('[data-split]');
+  if (splitBtn) {
+    document.querySelectorAll('[data-row-menu]').forEach(menu => menu.style.display = 'none');
+    openSplitModal(splitBtn.dataset.split);
     return;
   }
   const dailyBtn = e.target.closest('[data-daily]');

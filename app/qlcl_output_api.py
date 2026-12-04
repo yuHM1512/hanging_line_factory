@@ -16,7 +16,7 @@ from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from . import tv
+from . import mes_scope, tv
 from .admin import QLCL_API_KEY
 
 router = APIRouter(prefix="/api/qlcl", tags=["qlcl"])
@@ -32,7 +32,9 @@ def slot_output(mono: str, the_date: date, qc_filter: tuple) -> list[dict]:
     """Sản lượng theo 5 mốc giờ, cùng điều kiện với tv._output_kcs (1 ngày)."""
     qc_seq, qc_stno = qc_filter
     counts = {i: 0 for i in range(1, 6)}
-    if qc_seq is not None:
+    # Kế hoạch tách nhu cầu mẹ: MONo MSD gốc + khoảng ngày của kế hoạch.
+    sc = mes_scope.scope(mono) if qc_seq is not None else None
+    if sc is not None and sc.covers(the_date):
         st_sql, st_params = tv._station_clause(qc_stno)
         rows = tv.db.query(
             f"""
@@ -45,7 +47,7 @@ def slot_output(mono: str, the_date: date, qc_filter: tuple) -> list[dict]:
               AND rw.ShtDate = ?
             GROUP BY rw.BeginTime
             """,
-            [mono, qc_seq, *st_params, the_date],
+            [sc.mono, qc_seq, *st_params, the_date],
         )
         for r in rows:
             slot = tv._slot_from_time(r["BeginTime"])
