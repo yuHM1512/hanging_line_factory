@@ -41,7 +41,8 @@ class MesScopeTests(unittest.TestCase):
 
     def test_scope_lookup_and_fallbacks(self):
         row = {"MesMONo": "#352847", "DataFromDate": D(2026, 8, 1), "DataToDate": None}
-        with patch.object(mes_scope.db, "query", return_value=[row]):
+        with patch.object(mes_scope.db, "query",
+                          side_effect=lambda sql, p=None: [] if "tPlanSplitOverlap" in sql else [row]):
             self.assertEqual(mes_scope.scope("#B-3"), mes_scope.MesScope("#352847", D(2026, 8, 1), None))
         with patch.object(mes_scope.db, "query", return_value=[]):
             self.assertEqual(mes_scope.scope("#candidate"), mes_scope.MesScope("#candidate"))
@@ -76,6 +77,67 @@ class SplitQueriesTests(unittest.TestCase):
         merged = admin._with_stale_zeros({("#B-3", "2026-08-01"): 20},
                                          {("#352847", "2026-08-01"): 20, ("#352847", "2026-07-31"): 0})
         self.assertEqual(merged, {("#B-3", "2026-08-01"): 20, ("#352847", "2026-08-01"): 0})
+
+
+class OverlapTests(unittest.TestCase):
+    """Ngày giao nhau: B (#B-3) rải chuyền 01/08, giao nhau 01-02/08 với A (#352847)."""
+    A = mes_scope.MesScope("#352847", None, D(2026, 7, 31),
+                           ((D(2026, 8, 1), 30, False), (D(2026, 8, 2), 500, False)))
+    B = mes_scope.MesScope("#352847", D(2026, 8, 1), None,
+                           ((D(2026, 8, 1), 30, True), (D(2026, 8, 2), 500, True)))
+
+    def test_alloc_new_gets_qty_old_gets_rest_total_preserved(self):
+        for d, all_qty in ((D(2026, 8, 1), 200), (D(2026, 8, 2), 120)):
+            self.assertEqual(self.A.alloc(d, all_qty) + self.B.alloc(d, all_qty), all_qty)
+        self.assertEqual((self.B.alloc(D(2026, 8, 1), 200), self.A.alloc(D(2026, 8, 1), 200)), (30, 170))
+        # ALL < SL nhập (đang trong ngày): B nhận hết, A = 0
+        self.assertEqual((self.B.alloc(D(2026, 8, 2), 120), self.A.alloc(D(2026, 8, 2), 120)), (120, 0))
+        self.assertEqual(self.A.alloc(D(2026, 7, 31), 99), 99)
+        self.assertEqual(self.A.alloc(D(2026, 8, 3), 99), 0)
+        self.assertEqual(self.B.alloc(D(2026, 8, 3), 99), 99)
+
+    def test_qty_clause_adds_overlap_days_outside_window(self):
+        sql, params = self.A.qty_clause()
+        self.assertEqual(sql, " AND ((rw.ShtDate <= ?) OR rw.ShtDate IN (?,?))")
+        self.assertEqual(params, [D(2026, 7, 31), D(2026, 8, 1), D(2026, 8, 2)])
+        self.assertEqual(self.B.qty_clause(), self.B.clause())
+        self.assertTrue(self.A.qty_covers(D(2026, 8, 2)))
+        self.assertFalse(self.A.covers(D(2026, 8, 2)))
+
+    def test_alloc_slots_scales_to_share(self):
+        slots = {1: 50, 2: 50, 3: 100, 4: 0, 5: 0}
+        b = self.B.alloc_slots(D(2026, 8, 1), slots)
+        a = self.A.alloc_slots(D(2026, 8, 1), slots)
+        self.assertEqual(sum(b.values()), 30)
+        self.assertEqual(sum(a.values()), 170)
+        self.assertEqual({k: a[k] + b[k] for k in slots}, slots)
+        self.assertEqual(self.B.alloc_slots(D(2026, 8, 5), slots), slots)
+
+    def test_split_qty_multi_plan(self):
+        ov = {("#352847", D(2026, 8, 1)): ("#B-3", "#352847", 30)}
+        self.assertEqual(mes_scope.split_qty(windows(), ov, "#352847", D(2026, 8, 1), 200),
+                         [("#B-3", 30), ("#352847", 170)])
+        self.assertEqual(mes_scope.split_qty(windows(), ov, "#352847", D(2026, 8, 5), 200), [("#B-3", 200)])
+
+    def test_kcs_bulk_old_plan_gets_remainder_on_overlap_day(self):
+        rows = [{"ShtDate": D(2026, 7, 31), "BeginTime": None, "Qty": 100, "DefQty": 2},
+                {"ShtDate": D(2026, 8, 1), "BeginTime": None, "Qty": 200, "DefQty": 5}]
+        with patch.object(mes_scope, "scope", return_value=self.A),                 patch.object(tv.db, "query", return_value=rows) as q:
+            out = tv._kcs_bulk("#352847", D(2026, 8, 1), ("104", None))
+        self.assertIn("rw.ShtDate IN (?)", q.call_args.args[0].replace("?,?", "?"))
+        self.assertEqual(out["cum"], {"Qty": 270, "Def": 2})
+        self.assertEqual(out["today"]["Qty"], 170)
+        self.assertEqual(out["last_day_output"], 100)
+
+    def test_overlap_day_validation(self):
+        days = [admin.OverlapDayIn(WorkDate=D(2026, 8, 2), QtyNew=1),
+                admin.OverlapDayIn(WorkDate=D(2026, 8, 1), QtyNew=2)]
+        self.assertEqual([d.work_date for d in admin._check_overlap_days(days, D(2026, 8, 1))],
+                         [D(2026, 8, 1), D(2026, 8, 2)])
+        for bad, end in (([days[0], days[0]], None), ([admin.OverlapDayIn(WorkDate=D(2026, 7, 31), QtyNew=0)], None),
+                         (days, D(2026, 8, 1))):
+            with self.assertRaises(admin.HTTPException):
+                admin._check_overlap_days(bad, D(2026, 8, 1), end)
 
 
 if __name__ == "__main__":

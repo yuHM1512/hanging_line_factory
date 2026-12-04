@@ -34,7 +34,7 @@ def slot_output(mono: str, the_date: date, qc_filter: tuple) -> list[dict]:
     counts = {i: 0 for i in range(1, 6)}
     # Kế hoạch tách nhu cầu mẹ: MONo MSD gốc + khoảng ngày của kế hoạch.
     sc = mes_scope.scope(mono) if qc_seq is not None else None
-    if sc is not None and sc.covers(the_date):
+    if sc is not None and sc.qty_covers(the_date):
         st_sql, st_params = tv._station_clause(qc_stno)
         rows = tv.db.query(
             f"""
@@ -53,6 +53,8 @@ def slot_output(mono: str, the_date: date, qc_filter: tuple) -> list[dict]:
             slot = tv._slot_from_time(r["BeginTime"])
             if slot:
                 counts[slot] += int(r["Qty"] or 0)
+        # Ngày giao nhau (tách nhu cầu mẹ): chia tỉ lệ theo phần sản lượng của kế hoạch.
+        counts = sc.alloc_slots(the_date, counts)
     return [{"slot": i, "qty": counts[i]} for i in range(1, 6)]
 
 

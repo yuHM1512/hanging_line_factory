@@ -13,6 +13,8 @@ PLANS = [{"MONo": "#352847", "StyleNo": "352847", "LineNoOut": 3, "MesMONo": "#3
 
 
 def fake_query(sql, params=None, **kw):
+    if "tPlanSplitOverlap" in sql:
+        return []
     if "tPlanMaster" in sql:
         return [dict(p) for p in PLANS]
     # tRecentWork: MONo mẹ + MONo con (#352847-6 không có trong tPlanMaster -> bỏ)
@@ -50,7 +52,9 @@ class B8ComparePushTests(unittest.TestCase):
                   "DataFromDate": date(2026, 8, 11), "DataToDate": None}]
 
         def query(sql, params=None, **kw):
-            return [dict(p) for p in split] if "tPlanMaster" in sql else fake_query(sql, params)
+            if "tPlanMaster" in sql and "tPlanSplitOverlap" not in sql:
+                return [dict(p) for p in split]
+            return fake_query(sql, params)
 
         with patch.object(push.db, "query", side_effect=query):
             rows = push.collect_rows(date(2026, 8, 10), date(2026, 8, 11))

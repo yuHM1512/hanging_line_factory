@@ -57,6 +57,16 @@ def _background_sync_plan_to_qlcl(plan_master_guid: str | None = None) -> None:
     threading.Thread(target=_run, name="bg-plan-sync", daemon=True).start()
 
 
+def _background_backfill_output(monos: list[str]) -> None:
+    """Đẩy lại toàn bộ sản lượng ngày của các MONo (sau tách / sửa ngày giao nhau)."""
+    def _run() -> None:
+        try:
+            _backfill_output_to_qlcl(monos)
+        except Exception:
+            logger.warning("Background output backfill failed for %s", monos, exc_info=True)
+    threading.Thread(target=_run, name="bg-output-backfill", daemon=True).start()
+
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
@@ -561,7 +571,7 @@ def api_plan_candidate_daily_output(mono: str):
     MONo của kế hoạch tách nhu cầu mẹ → MONo MSD gốc, chỉ các ngày thuộc kế hoạch.
     """
     sc = mes_scope.scope(mono)
-    win_sql, win_params = sc.clause()
+    win_sql, win_params = sc.qty_clause()
     qc_filter = db.query(
         """SELECT TOP 1 rw.SeqNo, st.StNo
            FROM {MES_DB}.dbo.tRecentWork rw
@@ -588,6 +598,9 @@ def api_plan_candidate_daily_output(mono: str):
         """.replace("{win_sql}", win_sql),
         (sc.mono, qc_seq, qc_stno, *win_params),
     )
+    # Ngày giao nhau (tách nhu cầu mẹ): chia sản lượng ngày giữa kế hoạch mới/cũ.
+    for r in rows:
+        r["Qty"] = sc.alloc(date.fromisoformat(str(r["ShtDate"])), int(r["Qty"] or 0))
     total = sum(r["Qty"] for r in rows)
     return {"mono": mono, "rows": rows, "total": total}
 
@@ -710,11 +723,16 @@ _SPLIT_COLS = (
     "(SELECT TOP 1 p1.MONo FROM app.tPlanMaster p1 "
     " WHERE p1.SplitFromPlan_guid = pm.PlanMaster_guid) AS SplitToMONo"
 )
+# Ngày giao nhau (migration 025) — chỉ thêm khi bảng đã có.
+_OVERLAP_COLS = (
+    ", (SELECT COUNT(*) FROM app.tPlanSplitOverlap o "
+    "   WHERE o.PlanMaster_guid = pm.PlanMaster_guid) AS OverlapDays"
+)
 
 
 @router.get("/api/plan")
 def api_plan_list():
-    rows = db.query(
+    sql = (
         "SELECT pm.PlanMaster_guid, pm.MONo, pm.SoDonHang, pm.StyleNo, "
         "pm.[LineNo] AS LineNoOut, pm.FirstHangDate, pm.SLKH, pm.DailyAim, "
         "pm.Customer, pm.NhuCauMe, pm.LoaiHang, pm.Notes, "
@@ -722,11 +740,15 @@ def api_plan_list():
         "ISNULL(dr.[Status], 'active') AS DemandStatus, "
         "pm.CreatedBy, "
         "CONVERT(varchar(19), pm.CreatedAt, 120) AS CreatedAt, "
-        f"{_SPLIT_COLS} "
+        f"{_SPLIT_COLS}{{overlap}} "
         "FROM app.tPlanMaster pm "
         "LEFT JOIN app.tDemandRoot dr ON dr.NhuCauMe = pm.NhuCauMe "
         "ORDER BY pm.FirstHangDate DESC, pm.[LineNo], pm.SoDonHang"
     )
+    try:
+        rows = db.query(sql.replace("{overlap}", _OVERLAP_COLS))
+    except Exception:  # noqa: BLE001 — DB chưa chạy migration 025
+        rows = db.query(sql.replace("{overlap}", ""))
     return _enrich_plan_rows(rows)
 
 
@@ -941,6 +963,9 @@ def api_plan_delete(guid: str):
         if not row:
             raise HTTPException(404, "Plan không tồn tại")
         split_parent, data_to, nhu_cau_me = row[0], row[1], row[2]
+        repush = [r[0] for r in cur.execute(
+            "SELECT MONo FROM app.tPlanMaster WHERE PlanMaster_guid IN (?, ?)",
+            (guid, split_parent or guid)).fetchall()] if split_parent else []
         cur.execute("BEGIN TRAN")
         # tPlanPO có ON DELETE CASCADE → tự xoá theo
         cur.execute("DELETE FROM app.tPlanMaster WHERE PlanMaster_guid = ?", (guid,))
@@ -959,6 +984,8 @@ def api_plan_delete(guid: str):
     mes_scope.clear_cache()
     _clear_plan_candidate_cache()
     _background_sync_plan_to_qlcl()
+    if repush:
+        _background_backfill_output(repush)
     return {"ok": True}
 
 
@@ -982,6 +1009,49 @@ def _drop_orphan_split_demand(nhu_cau_me: str) -> None:
         logger.warning("Không xoá được nhu cầu mẹ tách %s", nhu_cau_me, exc_info=True)
 
 
+class OverlapDayIn(AdminModel):
+    work_date: date = Field(..., alias="WorkDate")
+    qty_new: int = Field(..., alias="QtyNew", ge=0)
+
+
+class OverlapIn(AdminModel):
+    days: list[OverlapDayIn] = Field(default_factory=list, alias="OverlapDays", max_length=31)
+
+
+_OVERLAP_MAX_SPAN_DAYS = 45
+
+
+def _check_overlap_days(days: list[OverlapDayIn], start: date,
+                        end: Optional[date] = None) -> list[OverlapDayIn]:
+    """Ngày giao nhau: không trùng, từ ngày rải chuyền B, trước ngày tách tiếp (nếu có)."""
+    seen: set[date] = set()
+    for d in days:
+        if d.work_date in seen:
+            raise HTTPException(422, f"Ngày giao nhau {d.work_date.strftime('%d/%m/%Y')} bị trùng.")
+        seen.add(d.work_date)
+        if d.work_date < start:
+            raise HTTPException(
+                422, f"Ngày giao nhau phải từ ngày rải chuyền {start.strftime('%d/%m/%Y')}.")
+        if (d.work_date - start).days > _OVERLAP_MAX_SPAN_DAYS:
+            raise HTTPException(
+                422, f"Ngày giao nhau quá xa ngày rải chuyền (tối đa {_OVERLAP_MAX_SPAN_DAYS} ngày).")
+        if end is not None and d.work_date > end:
+            raise HTTPException(
+                422, f"Ngày giao nhau phải trước ngày tách tiếp ({end.strftime('%d/%m/%Y')} là ngày cuối).")
+    return sorted(days, key=lambda d: d.work_date)
+
+
+def _last_overlap_day(plan_guid: str) -> Optional[date]:
+    try:
+        rows = db.query(
+            "SELECT MAX(WorkDate) AS D FROM app.tPlanSplitOverlap WHERE PlanMaster_guid = ?",
+            (plan_guid,),
+        )
+    except Exception:  # noqa: BLE001 — DB chưa chạy migration 025
+        return None
+    return mes_scope._as_date(rows[0]["D"]) if rows else None
+
+
 class PlanSplitIn(AdminModel):
     split_date: date = Field(..., alias="SplitDate")
     new_mono: str = Field(..., alias="NewMONo", min_length=1, max_length=100)
@@ -992,6 +1062,8 @@ class PlanSplitIn(AdminModel):
     daily_aim: Optional[int] = Field(None, alias="DailyAim", gt=0)
     customer: Optional[str] = Field(None, alias="Customer", max_length=200)
     notes: Optional[str] = Field(None, alias="Notes", max_length=500)
+    # Ngày giao nhau: SL ngày đó cho kế hoạch mới, phần còn lại thuộc kế hoạch cũ.
+    overlap_days: list[OverlapDayIn] = Field(default_factory=list, alias="OverlapDays", max_length=31)
 
 
 @router.post("/api/plan/{guid}/split")
@@ -1031,10 +1103,13 @@ def api_plan_split(guid: str, body: PlanSplitIn, user: dict = Depends(auth.requi
             400, f"Kế hoạch này đã tách sang `{nxt[0]['MONo'] if nxt else '?'}`. "
                  "Muốn tách tiếp thì tách từ kế hoạch sau cùng.")
     floor = max(d for d in (mes_scope._as_date(a["FirstHangDate"]),
-                            mes_scope._as_date(a["DataFromDate"])) if d is not None)
+                            mes_scope._as_date(a["DataFromDate"]),
+                            _last_overlap_day(guid)) if d is not None)
     if body.split_date <= floor:
         raise HTTPException(
-            422, f"Ngày rải chuyền mới phải sau ngày {floor.strftime('%d/%m/%Y')} của kế hoạch hiện tại.")
+            422, f"Ngày rải chuyền mới phải sau ngày {floor.strftime('%d/%m/%Y')} của kế hoạch hiện tại"
+                 " (ngày rải chuyền / ngày giao nhau cuối).")
+    overlap_days = _check_overlap_days(body.overlap_days, body.split_date)
     if db.query("SELECT 1 FROM app.tPlanMaster WHERE MONo = ? OR SoDonHang = ?", (new_mono, new_demand)):
         raise HTTPException(400, f"MONo `{new_mono}` hoặc nhu cầu `{new_demand}` đã có kế hoạch.")
     if db.query("SELECT TOP 1 1 AS X FROM {MES_DB}.dbo.tMOM WHERE MONo = ?", (new_mono,)):
@@ -1123,6 +1198,12 @@ def api_plan_split(guid: str, body: PlanSplitIn, user: dict = Depends(auth.requi
                  (body.customer or "").strip() or a["Customer"], new_demand, a["LoaiHang"],
                  body.notes, actor, a["MesMONo"], body.split_date, guid),
             )
+            for d in overlap_days:
+                cur.execute(
+                    "INSERT INTO app.tPlanSplitOverlap (PlanMaster_guid, WorkDate, QtyNew, UpdatedBy) "
+                    "VALUES (?,?,?,?)",
+                    (new_guid, d.work_date, d.qty_new, actor),
+                )
             cur.execute(
                 "UPDATE app.tPlanMaster SET DataToDate = ?, UpdatedAt = SYSDATETIME(), UpdatedBy = ? "
                 "WHERE PlanMaster_guid = ?",
@@ -1147,7 +1228,97 @@ def api_plan_split(guid: str, body: PlanSplitIn, user: dict = Depends(auth.requi
     _clear_plan_candidate_cache()
     # Đồng bộ toàn bộ: A kết thúc + B mới, phân công QC của cả A và B đổi theo khoảng ngày.
     _background_sync_plan_to_qlcl()
+    _background_backfill_output([str(a["MONo"]).strip(), new_mono])
     return {"ok": True, "guid": str(new_guid), "MONo": new_mono, "NhuCauMe": new_demand}
+
+
+def _split_plan_row(guid: str) -> dict:
+    rows = db.query(
+        "SELECT b.PlanMaster_guid, b.MONo, b.DataFromDate, b.DataToDate, a.MONo AS OldMONo "
+        "FROM app.tPlanMaster b JOIN app.tPlanMaster a ON a.PlanMaster_guid = b.SplitFromPlan_guid "
+        "WHERE b.PlanMaster_guid = ?",
+        (guid,),
+    )
+    if not rows or rows[0]["DataFromDate"] is None:
+        raise HTTPException(404, "Không phải kế hoạch tách nhu cầu mẹ.")
+    return rows[0]
+
+
+@router.get("/api/plan/{guid}/overlap")
+def api_plan_overlap_get(guid: str):
+    """Ngày giao nhau của kế hoạch tách B (với kế hoạch cũ A)."""
+    b = _split_plan_row(guid)
+    days = db.query(
+        "SELECT CONVERT(varchar(10), WorkDate, 120) AS WorkDate, QtyNew "
+        "FROM app.tPlanSplitOverlap WHERE PlanMaster_guid = ? ORDER BY WorkDate",
+        (guid,),
+    )
+    to = mes_scope._as_date(b["DataToDate"])
+    return {
+        "MONo": b["MONo"], "OldMONo": b["OldMONo"],
+        "StartDate": mes_scope._as_date(b["DataFromDate"]).isoformat(),
+        "EndDate": to.isoformat() if to else None,
+        "OverlapDays": days,
+    }
+
+
+@router.put("/api/plan/{guid}/overlap")
+def api_plan_overlap_put(guid: str, body: OverlapIn, user: dict = Depends(auth.require_admin)):
+    """Thay toàn bộ ngày giao nhau của kế hoạch tách B."""
+    b = _split_plan_row(guid)
+    days = _check_overlap_days(body.days, mes_scope._as_date(b["DataFromDate"]),
+                               mes_scope._as_date(b["DataToDate"]))
+    actor = _actor_id(user)
+    with db.get_conn() as conn:
+        cur = conn.cursor()
+        try:
+            cur.execute("BEGIN TRAN")
+            cur.execute("DELETE FROM app.tPlanSplitOverlap WHERE PlanMaster_guid = ?", (guid,))
+            for d in days:
+                cur.execute(
+                    "INSERT INTO app.tPlanSplitOverlap (PlanMaster_guid, WorkDate, QtyNew, UpdatedBy) "
+                    "VALUES (?,?,?,?)",
+                    (guid, d.work_date, d.qty_new, actor),
+                )
+            cur.execute("COMMIT TRAN")
+        except Exception as exc:  # noqa: BLE001
+            cur.execute("IF @@TRANCOUNT > 0 ROLLBACK TRAN")
+            raise HTTPException(400, f"Lưu ngày giao nhau thất bại: {exc}") from exc
+    mes_scope.clear_cache()
+    _clear_plan_candidate_cache()
+    _background_backfill_output([str(b["OldMONo"]).strip(), str(b["MONo"]).strip()])
+    return {"ok": True, "count": len(days)}
+
+
+@router.get("/api/plan/{guid}/mes-daily")
+def api_plan_mes_daily(guid: str, dates: str = Query("", max_length=1000)):
+    """Sản lượng ALL (chưa chia) của MONo MSD theo ngày — cùng công thức TV-1."""
+    from . import tv  # tv import admin → import muộn tránh vòng lặp
+
+    wanted = sorted({date.fromisoformat(x.strip()) for x in dates.split(",") if x.strip()})[:31]
+    rows = db.query("SELECT MONo FROM app.tPlanMaster WHERE PlanMaster_guid = ?", (guid,))
+    if not rows or not wanted:
+        return {"days": {}}
+    mono = str(rows[0]["MONo"]).strip()
+    qc_seq, qc_stno = tv._tv1_qc_filter(mono)
+    if qc_seq is None:
+        return {"days": {}}
+    st_sql, st_params = tv._station_clause(qc_stno)
+    marks = ",".join("?" * len(wanted))
+    data = db.query(
+        f"""
+        SELECT CONVERT(varchar(10), rw.ShtDate, 120) AS D, ISNULL(SUM(rw.Qty), 0) AS Q
+        FROM {{MES_DB}}.dbo.tRecentWork rw
+        INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
+        WHERE rw.MONo = ? AND rw.SeqNo = ?{st_sql}
+          AND rw.QcOdr = 0
+          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
+          AND rw.ShtDate IN ({marks})
+        GROUP BY rw.ShtDate
+        """,
+        [mes_scope.scope(mono).mono, qc_seq, *st_params, *wanted],
+    )
+    return {"days": {r["D"]: int(r["Q"] or 0) for r in data}}
 
 
 # --- Proxy API: lấy danh mục loại hàng từ QLCL ---
@@ -1352,14 +1523,15 @@ def _mes_output_by_plan(since_date: str | None = None) -> dict[tuple[str, str], 
     windows = mes_scope.plan_windows()
     if not windows:
         return {}
+    overlaps = mes_scope.overlap_index()
     mes_rows = _query_mes_output(sorted({w["MesMONo"] for w in windows}), since_date=since_date)
     out: dict[tuple[str, str], int] = {}
     for r in mes_rows:
         work_date = str(r["work_date"])
-        owner = mes_scope.owner_of(windows, str(r["MONo"]).strip(), date.fromisoformat(work_date))
-        if owner:
+        for owner, qty in mes_scope.split_qty(windows, overlaps, str(r["MONo"]).strip(),
+                                              date.fromisoformat(work_date), int(r["Qty"])):
             key = (owner, work_date)
-            out[key] = out.get(key, 0) + int(r["Qty"])
+            out[key] = out.get(key, 0) + qty
     return out
 
 

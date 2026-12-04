@@ -52,7 +52,7 @@ _running = False
 def _isoutput_qty(mono: str, the_date: date) -> int:
     """Số SP (ProInfo_guid) có IsOutput=1 trong ngày — dự phòng khi TV-1 ra 0."""
     sc = mes_scope.scope(mono)
-    if not sc.covers(the_date):
+    if not sc.qty_covers(the_date):
         return 0
     rows = db.query(
         """
@@ -64,7 +64,8 @@ def _isoutput_qty(mono: str, the_date: date) -> int:
         """,
         (sc.mono, the_date),
     )
-    return int(rows[0]["Qty"] or 0) if rows else 0
+    # Ngày giao nhau (tách nhu cầu mẹ): chia như sản lượng TV-1.
+    return sc.alloc(the_date, int(rows[0]["Qty"] or 0) if rows else 0)
 
 
 def collect_rows(date_from: date, date_to: date) -> list[dict]:
@@ -80,6 +81,7 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
         return []
     # Kế hoạch tách: scan của MONo MSD gốc thuộc kế hoạch nào tuỳ theo ngày.
     windows = mes_scope.plan_windows()
+    overlaps = mes_scope.overlap_index()
 
     active = db.query(
         """
@@ -94,9 +96,10 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
         d = r["ShtDate"]
         if isinstance(d, datetime):
             d = d.date()
-        mono = mes_scope.owner_of(windows, str(r["MONo"] or "").strip(), d)
-        if mono in plan_map:
-            pairs.setdefault(mono, []).append(d)
+        # Ngày giao nhau: cả kế hoạch mới lẫn cũ đều có dòng (sản lượng chia trong _output_kcs).
+        for mono, _qty in mes_scope.split_qty(windows, overlaps, str(r["MONo"] or "").strip(), d, 0):
+            if mono in plan_map:
+                pairs.setdefault(mono, []).append(d)
 
     rows: list[dict] = []
     for mono, days in pairs.items():

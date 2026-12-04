@@ -19,6 +19,29 @@
   .split-note { font-size:0.72rem; color:#5b4b8a; margin-top:2px; }
   #modal-split .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0.75rem 1rem; }
   #modal-split .copy-box { background:#f3f4f8; border-radius:0.5rem; padding:0.6rem 0.8rem; font-size:0.8rem; color:#424654; margin-bottom:1rem; }
+  .ov-box { background:#f3f4f8; border-radius:0.75rem; padding:0.75rem 0.9rem; margin-top:1rem; }
+  .ov-head { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+  .ov-head .field-label { margin:0; }
+  .ov-stepper { display:flex; align-items:center; gap:4px; flex-shrink:0; }
+  .ov-stepper button { width:32px; height:32px; border:none; border-radius:0.5rem; background:#e1e3ea;
+                       color:#0b1c30; cursor:pointer; font-size:1.05rem; line-height:1; }
+  .ov-stepper button:hover { background:#d4d7e1; }
+  .ov-box input { appearance:none; -webkit-appearance:none; font:inherit; font-size:0.9rem;
+                  color:var(--on-surface, #191c1d); background:#fff; border:0; border-radius:0.5rem;
+                  padding:0.45rem 0.7rem; transition:box-shadow 0.15s ease; }
+  .ov-box input:focus { outline:none; box-shadow:0 0 0 2px rgba(0, 24, 72, 0.3); }
+  .ov-box input::-webkit-inner-spin-button, .ov-box input::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+  .ov-box input[type=number] { -moz-appearance:textfield; }
+  .ov-stepper input { width:56px; text-align:center; font-weight:600; }
+  .ov-table { width:100%; border-collapse:collapse; margin-top:0.6rem; font-size:0.84rem; }
+  .ov-table th { text-align:left; font-weight:600; color:#424654; padding:4px 6px;
+                 font-size:0.7rem; text-transform:uppercase; letter-spacing:0.03em; }
+  .ov-table td { padding:3px 6px; vertical-align:middle; }
+  .ov-table input { width:100%; box-sizing:border-box; }
+  .ov-table input[type=number] { text-align:right; font-variant-numeric:tabular-nums; }
+  .ov-table .ov-num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .ov-table .ov-old { color:#5b4b8a; font-weight:600; }
+  .ov-empty { font-size:0.8rem; color:#5d6070; margin-top:0.5rem; }
 </style>
 
 <div class="tab-bar">
@@ -278,7 +301,7 @@
 <div id="modal-split" style="display:none; position:fixed; inset:0; z-index:1000;
      background:rgba(0,0,0,.45); align-items:center; justify-content:center;">
   <form id="form-split" style="background:#fff; border-radius:1rem; padding:1.5rem 2rem;
-              width:92%; max-width:620px; box-shadow:0 8px 32px rgba(0,0,0,.2);">
+              width:92%; max-width:620px; max-height:92vh; overflow:auto; box-shadow:0 8px 32px rgba(0,0,0,.2);">
     <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:0.75rem;">
       <h3 style="margin:0; font-family:Manrope,sans-serif; font-size:1.05rem; color:#0b1c30;">
         Tách nhu cầu mẹ — <span id="split-from-label"></span>
@@ -317,14 +340,72 @@
         <input type="text" name="Notes" maxlength="500" autocomplete="off" />
       </label>
     </div>
+    <div class="ov-box" data-ov-root>
+      <div class="ov-head">
+        <div>
+          <div class="field-label">Số ngày giao nhau</div>
+          <div class="muted small">Những ngày đầu cả mã cũ lẫn mã mới cùng ra hàng trên chuyền</div>
+        </div>
+        <div class="ov-stepper">
+          <button type="button" data-ov-step="-1" aria-label="Giảm">−</button>
+          <input type="number" data-ov-count min="0" max="15" step="1" value="1" />
+          <button type="button" data-ov-step="1" aria-label="Tăng">+</button>
+        </div>
+      </div>
+      <table class="ov-table" data-ov-table>
+        <thead><tr><th style="width:34%;">Ngày</th><th style="width:24%;">SL mã mới *</th>
+          <th class="ov-num">ALL MONo</th><th class="ov-num">→ Mã cũ</th></tr></thead>
+        <tbody data-ov-body></tbody>
+      </table>
+      <div class="ov-empty" data-ov-empty style="display:none;">Không có ngày giao nhau — từ ngày rải chuyền, toàn bộ sản lượng tính cho mã mới.</div>
+    </div>
     <p class="muted small" style="margin:0.9rem 0 0;">
       Từ ngày rải chuyền mới, số liệu MONo gốc dưới MSD tính cho nhu cầu mới (lũy kế bắt đầu từ 0);
       nhu cầu hiện tại giữ số liệu đến hết ngày hôm trước và được đánh dấu <strong>Kết thúc</strong>.
+      Ngày giao nhau: mã mới nhận đúng SL nhập, <strong>mã cũ nhận ALL − SL đó</strong> (sửa lại được sau).
       Xoá kế hoạch mới = huỷ tách.
     </p>
     <div style="margin-top:1rem; display:flex; justify-content:flex-end; gap:0.5rem;">
       <button type="button" class="btn btn-tertiary" data-split-close>Huỷ</button>
       <button type="submit" class="btn btn-primary" id="split-submit">Tách</button>
+    </div>
+  </form>
+</div>
+<!-- Modal: sửa ngày giao nhau của kế hoạch tách -->
+<div id="modal-overlap" style="display:none; position:fixed; inset:0; z-index:1000;
+     background:rgba(0,0,0,.45); align-items:center; justify-content:center;">
+  <form id="form-overlap" style="background:#fff; border-radius:1rem; padding:1.5rem 2rem;
+              width:92%; max-width:560px; max-height:92vh; overflow:auto; box-shadow:0 8px 32px rgba(0,0,0,.2);">
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:0.5rem;">
+      <h3 style="margin:0; font-family:Manrope,sans-serif; font-size:1.05rem; color:#0b1c30;">
+        Ngày giao nhau — <span id="overlap-label"></span>
+      </h3>
+      <button type="button" data-overlap-close
+              style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#44464f; line-height:1;">✕</button>
+    </div>
+    <p class="muted small" id="overlap-sub" style="margin:0;"></p>
+    <div class="ov-box" data-ov-root>
+      <div class="ov-head">
+        <div>
+          <div class="field-label">Số ngày giao nhau</div>
+          <div class="muted small">Những ngày đầu cả mã cũ lẫn mã mới cùng ra hàng trên chuyền</div>
+        </div>
+        <div class="ov-stepper">
+          <button type="button" data-ov-step="-1" aria-label="Giảm">−</button>
+          <input type="number" data-ov-count min="0" max="15" step="1" value="1" />
+          <button type="button" data-ov-step="1" aria-label="Tăng">+</button>
+        </div>
+      </div>
+      <table class="ov-table" data-ov-table>
+        <thead><tr><th style="width:34%;">Ngày</th><th style="width:24%;">SL mã mới *</th>
+          <th class="ov-num">ALL MONo</th><th class="ov-num">→ Mã cũ</th></tr></thead>
+        <tbody data-ov-body></tbody>
+      </table>
+      <div class="ov-empty" data-ov-empty style="display:none;">Không có ngày giao nhau — từ ngày rải chuyền, toàn bộ sản lượng tính cho mã mới.</div>
+    </div>
+    <div style="margin-top:1rem; display:flex; justify-content:flex-end; gap:0.5rem;">
+      <button type="button" class="btn btn-tertiary" data-overlap-close>Huỷ</button>
+      <button type="submit" class="btn btn-primary" id="overlap-submit">Lưu</button>
     </div>
   </form>
 </div>
@@ -535,7 +616,8 @@ function splitNote(r) {
   if (r.SplitFromMONo || (r.MesMONo && r.MesMONo !== r.MONo)) {
     parts.push(`MSD: ${Admin.escape(r.MesMONo || '')}` +
       (r.DataFromDate ? ` · từ ${fmtDate(r.DataFromDate)}` : '') +
-      (r.SplitFromMONo ? ` · tách từ ${Admin.escape(r.SplitFromMONo)}` : ''));
+      (r.SplitFromMONo ? ` · tách từ ${Admin.escape(r.SplitFromMONo)}` : '') +
+      (r.OverlapDays ? ` · giao nhau ${r.OverlapDays} ngày` : ''));
   }
   if (r.SplitToMONo) {
     parts.push(`Đã tách sang ${Admin.escape(r.SplitToMONo)}` +
@@ -543,6 +625,115 @@ function splitNote(r) {
   }
   return parts.map(t => `<div class="split-note">${t}</div>`).join('');
 }
+
+// ---- Ngày giao nhau (tách nhu cầu mẹ) ----
+function isoAddDays(iso, n) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function nextWorkDay(iso) {            // bỏ qua Chủ nhật
+  let d = isoAddDays(iso, 1);
+  if (new Date(d + 'T00:00:00').getDay() === 0) d = isoAddDays(d, 1);
+  return d;
+}
+
+class OverlapEditor {
+  constructor(root) {
+    this.root = root;
+    this.body = root.querySelector('[data-ov-body]');
+    this.count = root.querySelector('[data-ov-count]');
+    this.guid = null;          // kế hoạch dùng để đọc ALL MSD
+    this.start = null;
+    this.end = null;
+    this.all = {};
+    this._timer = null;
+    root.querySelectorAll('[data-ov-step]').forEach(b => b.addEventListener('click', () => {
+      this.setCount((parseInt(this.count.value, 10) || 0) + parseInt(b.dataset.ovStep, 10));
+    }));
+    this.count.addEventListener('change', () => this.setCount(parseInt(this.count.value, 10) || 0));
+    this.body.addEventListener('input', (e) => {
+      if (e.target.matches('[data-ov-date]')) this.loadAll();
+      this.paint();
+    });
+  }
+  rows() {
+    return [...this.body.querySelectorAll('tr')].map(tr => ({
+      WorkDate: tr.querySelector('[data-ov-date]').value,
+      QtyNew: tr.querySelector('[data-ov-qty]').value,
+    }));
+  }
+  reset({ guid, start, end = null, rows = null, count = 1 }) {
+    this.guid = guid; this.start = start; this.end = end; this.all = {};
+    this.body.innerHTML = '';
+    if (rows) { rows.forEach(r => this.addRow(r.WorkDate, r.QtyNew)); this.count.value = rows.length; }
+    else this.setCount(count);
+    this.sync();
+  }
+  setStart(start) {           // đổi ngày rải chuyền → dời ngày, giữ SL đã nhập
+    const qtys = this.rows().map(r => r.QtyNew);
+    this.start = start;
+    this.body.innerHTML = '';
+    qtys.forEach(q => this.addRow(null, q));
+    this.sync();
+  }
+  setCount(n) {
+    n = Math.max(0, Math.min(15, n));
+    const trs = this.body.querySelectorAll('tr');
+    for (let i = trs.length; i < n; i++) this.addRow(null, '');
+    for (let i = trs.length - 1; i >= n; i--) trs[i].remove();
+    this.count.value = n;
+    this.sync();
+  }
+  addRow(dateIso, qty) {
+    const prev = this.rows().map(r => r.WorkDate).filter(Boolean).pop();
+    let d = dateIso || (prev ? nextWorkDay(prev) : this.start);
+    if (!dateIso && !prev && d && new Date(d + 'T00:00:00').getDay() === 0) d = nextWorkDay(d);
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      `<td><input type="date" data-ov-date required value="${d || ''}" ${this.start ? `min="${this.start}"` : ''} ${this.end ? `max="${this.end}"` : ''} /></td>` +
+      `<td><input type="number" data-ov-qty required min="0" step="1" placeholder="SL" value="${qty ?? ''}" /></td>` +
+      `<td class="ov-num" data-ov-all>—</td><td class="ov-num ov-old" data-ov-oldqty>—</td>`;
+    this.body.appendChild(tr);
+  }
+  sync() {
+    const n = this.body.querySelectorAll('tr').length;
+    this.root.querySelector('[data-ov-table]').style.display = n ? '' : 'none';
+    this.root.querySelector('[data-ov-empty]').style.display = n ? 'none' : '';
+    this.loadAll();
+    this.paint();
+  }
+  loadAll() {
+    clearTimeout(this._timer);
+    this._timer = setTimeout(async () => {
+      const dates = this.rows().map(r => r.WorkDate).filter(Boolean);
+      if (!this.guid || !dates.length) return;
+      try {
+        const res = await Admin.fetchJSON(`${API}/${this.guid}/mes-daily?dates=${encodeURIComponent(dates.join(','))}`);
+        this.all = res.days || {};
+      } catch (_) { this.all = {}; }
+      this.paint();
+    }, 250);
+  }
+  paint() {
+    const fmt = (n) => Number(n).toLocaleString('vi-VN');
+    this.body.querySelectorAll('tr').forEach(tr => {
+      const d = tr.querySelector('[data-ov-date]').value;
+      const qRaw = tr.querySelector('[data-ov-qty]').value;
+      const all = this.all[d];
+      tr.querySelector('[data-ov-all]').textContent = all == null ? '—' : fmt(all);
+      const oldCell = tr.querySelector('[data-ov-oldqty]');
+      if (all == null || qRaw === '') { oldCell.textContent = '—'; return; }
+      oldCell.textContent = fmt(all - Math.min(Math.max(parseInt(qRaw, 10) || 0, 0), all));
+    });
+  }
+  values() {
+    return this.rows().map(r => ({ WorkDate: r.WorkDate, QtyNew: parseInt(r.QtyNew, 10) }));
+  }
+}
+
+const splitOverlap = new OverlapEditor(document.querySelector('#form-split [data-ov-root]'));
+const editOverlap = new OverlapEditor(document.querySelector('#form-overlap [data-ov-root]'));
 
 let splitGuid = null;
 
@@ -563,9 +754,57 @@ function openSplitModal(guid) {
   form.SplitDate.value = iso;
   form.Customer.value = r.Customer || '';
   form.DailyAim.value = r.DailyAim || '';
+  splitOverlap.reset({ guid, start: iso, count: 1 });
   document.getElementById('modal-split').style.display = 'flex';
   form.NewStyleNo.focus();
 }
+
+let overlapGuid = null;
+
+async function openOverlapModal(guid) {
+  try {
+    const res = await Admin.fetchJSON(`${API}/${guid}/overlap`);
+    overlapGuid = guid;
+    document.getElementById('overlap-label').textContent = res.MONo;
+    document.getElementById('overlap-sub').innerHTML =
+      `Tách từ <strong>${Admin.escape(res.OldMONo)}</strong>, rải chuyền ${fmtDate(res.StartDate)}` +
+      (res.EndDate ? ` · đã tách tiếp, ngày giao nhau tối đa ${fmtDate(res.EndDate)}` : '') +
+      `. Mã mới nhận đúng SL nhập, mã cũ nhận ALL − SL đó.`;
+    editOverlap.reset({ guid, start: res.StartDate, end: res.EndDate,
+                        rows: res.OverlapDays.length ? res.OverlapDays : null, count: 1 });
+    document.getElementById('modal-overlap').style.display = 'flex';
+  } catch (err) {
+    Admin.toast(err.message, 'error');
+  }
+}
+
+function closeOverlapModal() {
+  document.getElementById('modal-overlap').style.display = 'none';
+  overlapGuid = null;
+}
+
+document.querySelectorAll('[data-overlap-close]').forEach(b => b.addEventListener('click', closeOverlapModal));
+document.getElementById('modal-overlap').addEventListener('click', (e) => {
+  if (e.target.id === 'modal-overlap') closeOverlapModal();
+});
+document.getElementById('form-overlap').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!overlapGuid) return;
+  const btn = document.getElementById('overlap-submit');
+  btn.disabled = true;
+  try {
+    await Admin.fetchJSON(`${API}/${overlapGuid}/overlap`, {
+      method: 'PUT', body: JSON.stringify({ OverlapDays: editOverlap.values() }),
+    });
+    Admin.toast('Đã lưu ngày giao nhau.', 'ok');
+    closeOverlapModal();
+    await loadPlans();
+  } catch (err) {
+    Admin.toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 function closeSplitModal() {
   document.getElementById('modal-split').style.display = 'none';
@@ -573,6 +812,9 @@ function closeSplitModal() {
 }
 
 document.querySelectorAll('[data-split-close]').forEach(b => b.addEventListener('click', closeSplitModal));
+document.querySelector('#form-split [name="SplitDate"]').addEventListener('change', (e) => {
+  if (e.target.value) splitOverlap.setStart(e.target.value);
+});
 document.getElementById('modal-split').addEventListener('click', (e) => {
   if (e.target.id === 'modal-split') closeSplitModal();
 });
@@ -590,9 +832,12 @@ document.getElementById('form-split').addEventListener('submit', async (e) => {
     DailyAim: form.DailyAim.value ? parseInt(form.DailyAim.value, 10) : null,
     Customer: form.Customer.value.trim() || null,
     Notes: form.Notes.value.trim() || null,
+    OverlapDays: splitOverlap.values(),
   };
   const msg = `Tách "${r.NhuCauMe}" (${r.StyleNo}) → "${body.NewMONo}" (${body.NewStyleNo}) từ ngày ${fmtDate(body.SplitDate)}?\n` +
-    `Nhu cầu "${r.NhuCauMe}" sẽ được đánh dấu Kết thúc.`;
+    `Nhu cầu "${r.NhuCauMe}" sẽ được đánh dấu Kết thúc.` +
+    (body.OverlapDays.length ? `\nGiao nhau ${body.OverlapDays.length} ngày: ` +
+      body.OverlapDays.map(d => `${fmtDate(d.WorkDate)} mã mới ${d.QtyNew}`).join(', ') : '');
   if (!confirm(msg)) return;
   const btn = document.getElementById('split-submit');
   btn.disabled = true;
@@ -670,6 +915,10 @@ function renderPlans(rows) {
               <span class="material-symbols-outlined" style="font-size:18px;">group</span>
               <span>Đồng bộ nhân sự</span>
             </button>
+            ${r.SplitFromMONo ? `<button type="button" data-overlap="${r.PlanMaster_guid}" style="width:100%; display:flex; align-items:center; gap:10px; border:none; background:transparent; padding:10px 12px; border-radius:10px; text-align:left; cursor:pointer;">
+              <span class="material-symbols-outlined" style="font-size:18px;">join_inner</span>
+              <span>Ngày giao nhau (chia sản lượng)</span>
+            </button>` : ''}
             ${r.NhuCauMe && !r.DataToDate ? `<button type="button" data-split="${r.PlanMaster_guid}" style="width:100%; display:flex; align-items:center; gap:10px; border:none; background:transparent; padding:10px 12px; border-radius:10px; text-align:left; cursor:pointer;">
               <span class="material-symbols-outlined" style="font-size:18px;">call_split</span>
               <span>Tách nhu cầu mẹ (mã hàng mới)</span>
@@ -1086,6 +1335,12 @@ document.querySelector('#tbl-plans').addEventListener('click', async (e) => {
         menu.style.display = 'none';
       }
     });
+    return;
+  }
+  const overlapBtn = e.target.closest('[data-overlap]');
+  if (overlapBtn) {
+    document.querySelectorAll('[data-row-menu]').forEach(menu => menu.style.display = 'none');
+    openOverlapModal(overlapBtn.dataset.overlap);
     return;
   }
   const splitBtn = e.target.closest('[data-split]');

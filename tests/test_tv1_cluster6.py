@@ -47,8 +47,8 @@ class TV1Cluster6FilterTests(unittest.TestCase):
         self.assertEqual(params[:2], ("114", "MO-1"))
 
     def test_output_kcs_all_stations_keeps_qcodr_filter(self):
-        with patch.object(tv.db, "query", return_value=[{"Qty": 0, "DefQty": 0}]) as q:
-            d = __import__("datetime").date(2026, 11, 12)
+        d = __import__("datetime").date(2026, 11, 12)
+        with patch.object(tv.db, "query", return_value=[{"ShtDate": d, "Qty": 0, "DefQty": 0}]) as q:
             tv._output_kcs("MO-1", d, d, ("114", None))
         sql, params = q.call_args.args
         self.assertIn("rw.QcOdr = 0", sql)

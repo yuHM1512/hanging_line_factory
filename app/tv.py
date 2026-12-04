@@ -411,12 +411,15 @@ def _scan_count_for_cluster(
     to_date: Optional[date] = None,
     *,
     head_only: bool = False,
+    alloc: bool = False,
 ) -> int:
     """Số scan (cumulative qty) cho cluster — single query.
 
     ``head_only`` is used for the first configured cluster when calculating
     WIP.  Combined route steps can have a different scan-to-piece ratio, so
     they must not be used as the input quantity for comparison with KCS.
+    ``alloc``: cụm ra sản lượng (cụm cuối) — chia ngày giao nhau giữa kế hoạch
+    tách mới/cũ; cụm khác giữ scan theo khoảng ngày.
     """
     where_date = ""
     seq_filter = "AND IsCombine = 0" if head_only else ""
@@ -428,7 +431,7 @@ def _scan_count_for_cluster(
     elif to_date:
         where_date = "AND rw.ShtDate <= ?"
         params.append(to_date)
-    win_sql, win_params = sc.clause()
+    win_sql, win_params = sc.qty_clause() if alloc else sc.clause()
     where_date += win_sql
     params.extend(win_params)
 
@@ -447,17 +450,23 @@ def _scan_count_for_cluster(
           SELECT DISTINCT SeqNo FROM Steps
           WHERE HeadOdr = ? {seq_filter}
         )
-        SELECT cs.SeqNo, COUNT(*) AS Qty
+        SELECT cs.SeqNo, rw.ShtDate, COUNT(*) AS Qty
         FROM ClusterSeqs cs
         JOIN {{MES_DB}}.dbo.tRecentWork rw ON rw.SeqNo = cs.SeqNo
         WHERE rw.MONo = ? AND rw.QcOdr = 0 {where_date}
-        GROUP BY cs.SeqNo
+        GROUP BY cs.SeqNo, rw.ShtDate
         """,
         params,
     )
     if not rows:
         return 0
-    return min(r["Qty"] for r in rows)
+    per_seq: dict[Any, int] = {}
+    for r in rows:
+        qty = int(r["Qty"] or 0)
+        if alloc:
+            qty = sc.alloc(_as_date(r["ShtDate"]), qty)
+        per_seq[r["SeqNo"]] = per_seq.get(r["SeqNo"], 0) + qty
+    return min(per_seq.values())
 
 
 def _configured_last_cluster(plan: dict) -> Optional[dict]:
@@ -525,7 +534,7 @@ def _daily_output_for_configured_last_cluster(plan: dict, mono: str, the_date: d
         return _output_kcs(mono, the_date, the_date)["Qty"]
     if last_cluster["Role"] == "last":
         return _output_kcs(mono, the_date, the_date)["Qty"]
-    return _scan_count_for_cluster(mono, last_cluster["RouteStepOdr"], the_date, the_date)
+    return _scan_count_for_cluster(mono, last_cluster["RouteStepOdr"], the_date, the_date, alloc=True)
 
 
 def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: date) -> dict[int, int]:
@@ -536,7 +545,7 @@ def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: 
 
     route_step_odr = last_cluster["RouteStepOdr"]
     sc = mes_scope.scope(mono)
-    if not sc.covers(the_date):
+    if not sc.qty_covers(the_date):
         return {i: 0 for i in range(1, 6)}
     seq_nos = db.query(
         """
@@ -580,7 +589,7 @@ def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: 
         if not slot:
             continue
         counts[slot] += int(r["Qty"] or 0)
-    return counts
+    return sc.alloc_slots(the_date, counts)
 
 
 @lru_cache(maxsize=128)
@@ -684,7 +693,7 @@ def _hourly_actual(mono: str, the_date: date) -> dict[int, int]:
     """
     qc_seq, qc_stno = _last_qc_filter(mono)
     sc = mes_scope.scope(mono)
-    if qc_seq is None or not sc.covers(the_date):
+    if qc_seq is None or not sc.qty_covers(the_date):
         return {i: 0 for i in range(1, 6)}
     rows = db.query(
         """
@@ -724,7 +733,7 @@ def _hourly_actual(mono: str, the_date: date) -> dict[int, int]:
             slot = 5
         if slot:
             counts[slot] += int(r["Qty"] or 0)
-    return counts
+    return sc.alloc_slots(the_date, counts)
 
 
 def _historical_overtime_percent(
@@ -892,7 +901,7 @@ def _output_kcs(mono: str, from_date: Optional[date], to_date: date,
         return {"Qty": 0, "Def": 0}
     st_sql, st_params = _station_clause(qc_stno)
     sc = mes_scope.scope(mono)
-    win_sql, win_params = sc.clause()
+    win_sql, win_params = sc.qty_clause()
     where = ("rw.MONo = ? AND rw.SeqNo = ?" + st_sql +
              " AND rw.QcOdr = 0"
              " AND CAST(rw.BeginTime AS DATE) = rw.ShtDate" + win_sql)
@@ -905,15 +914,19 @@ def _output_kcs(mono: str, from_date: Optional[date], to_date: date,
         params.append(to_date)
     rows = db.query(
         f"""
-        SELECT ISNULL(SUM(rw.Qty), 0) AS Qty,
+        SELECT rw.ShtDate, ISNULL(SUM(rw.Qty), 0) AS Qty,
                ISNULL(SUM(rw.DefectiveQty), 0) AS DefQty
         FROM {{MES_DB}}.dbo.tRecentWork rw
         INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
         WHERE {where}
+        GROUP BY rw.ShtDate
         """,
         params,
     )
-    return {"Qty": int(rows[0]["Qty"]), "Def": int(rows[0]["DefQty"])}
+    # Ngày giao nhau: sản lượng chia theo QtyNew; lỗi giữ theo khoảng scan.
+    qty = sum(sc.alloc(_as_date(r["ShtDate"]), int(r["Qty"] or 0)) for r in rows)
+    defq = sum(int(r["DefQty"] or 0) for r in rows if sc.covers(_as_date(r["ShtDate"])))
+    return {"Qty": qty, "Def": defq}
 
 
 def _kcs_bulk(mono: str, the_date: date, qc_filter: Optional[tuple] = None) -> dict:
@@ -930,7 +943,7 @@ def _kcs_bulk(mono: str, the_date: date, qc_filter: Optional[tuple] = None) -> d
                 "last_day_output": 0, "hourly": {i: 0 for i in range(1, 6)}}
     st_sql, st_params = _station_clause(qc_stno)
     sc = mes_scope.scope(mono)
-    win_sql, win_params = sc.clause()
+    win_sql, win_params = sc.qty_clause()
     rows = db.query(
         f"""
         SELECT rw.ShtDate, rw.BeginTime,
@@ -945,28 +958,32 @@ def _kcs_bulk(mono: str, the_date: date, qc_filter: Optional[tuple] = None) -> d
         """,
         (qc_seq, *st_params, sc.mono, the_date, *win_params),
     )
-    cum_qty = 0
     cum_def = 0
-    today_qty = 0
     today_def = 0
     hourly: dict[int, int] = {i: 0 for i in range(1, 6)}
-    daily_totals: dict[date, int] = {}
+    raw_daily: dict[date, int] = {}
 
     for r in rows:
         qty = int(r["Qty"] or 0)
         defq = int(r["DefQty"] or 0)
-        sht = r["ShtDate"]
-        cum_qty += qty
-        cum_def += defq
-        daily_totals[sht] = daily_totals.get(sht, 0) + qty
+        sht = _as_date(r["ShtDate"])
+        raw_daily[sht] = raw_daily.get(sht, 0) + qty
+        if sc.covers(sht):  # lỗi giữ theo khoảng scan
+            cum_def += defq
+            if sht == the_date:
+                today_def += defq
         if sht == the_date:
-            today_qty += qty
-            today_def += defq
             bt = r["BeginTime"]
             if bt:
                 slot = _slot_from_time(bt)
                 if slot:
                     hourly[slot] += qty
+
+    # Ngày giao nhau (tách nhu cầu mẹ): sản lượng ngày chia theo QtyNew.
+    daily_totals = {d: sc.alloc(d, q) for d, q in raw_daily.items()}
+    cum_qty = sum(daily_totals.values())
+    today_qty = daily_totals.get(the_date, 0)
+    hourly = sc.alloc_slots(the_date, hourly)
 
     last_day_output = 0
     prev_dates = [d for d in daily_totals if d < the_date]
@@ -1331,9 +1348,12 @@ def api_tv2(
 
     # Tính qty/ngày + lũy kế cho từng cụm 1..6
     clusters_data = []
+    out_cluster = _configured_last_cluster(plan)
     for c in sorted(plan["Cluster"], key=lambda x: x["ClusterOrder"]):
         odr = c["RouteStepOdr"]
         role = c["Role"]
+        # Cụm ra sản lượng: chia ngày giao nhau (tách nhu cầu mẹ) như TV-1.
+        is_out = out_cluster is not None and c["ClusterOrder"] == out_cluster["ClusterOrder"]
         if odr < 0:
             quantities = db.query(
                 "SELECT ISNULL(SUM(CASE WHEN r.ReportDate=? THEN r.Qty ELSE 0 END),0) AS DayQty, "
@@ -1347,8 +1367,8 @@ def api_tv2(
             today_qty = _output_kcs(mono, the_date, the_date)["Qty"]
             cum_qty = _output_kcs(mono, first_hang, the_date)["Qty"]
         else:
-            today_qty = _scan_count_for_cluster(mono, odr, the_date, the_date)
-            cum_qty = _scan_count_for_cluster(mono, odr, first_hang, the_date)
+            today_qty = _scan_count_for_cluster(mono, odr, the_date, the_date, alloc=is_out)
+            cum_qty = _scan_count_for_cluster(mono, odr, first_hang, the_date, alloc=is_out)
         cluster_carryover = int(c.get("CarryoverQty") or 0)
         clusters_data.append({
             "Order": c["ClusterOrder"],
@@ -1587,7 +1607,7 @@ def _kcs_daily_for_me(nhu_cau_me_id: str, mono_list: list[str],
             continue
         st_sql, st_params = _station_clause(qc_stno)
         sc = mes_scope.scope(mono)
-        win_sql, win_params = sc.clause()
+        win_sql, win_params = sc.qty_clause()
         rows = db.query(
             f"""
             SELECT rw.ShtDate, ISNULL(SUM(rw.Qty), 0) AS Q
@@ -1603,7 +1623,7 @@ def _kcs_daily_for_me(nhu_cau_me_id: str, mono_list: list[str],
         )
         for r in rows:
             d = _as_date(r["ShtDate"])
-            daily[d] = daily.get(d, 0) + int(r["Q"] or 0)
+            daily[d] = daily.get(d, 0) + sc.alloc(d, int(r["Q"] or 0))
     return daily
 
 
