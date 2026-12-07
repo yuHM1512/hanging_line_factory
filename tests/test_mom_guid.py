@@ -86,14 +86,17 @@ class RenamedMoQueriesTests(unittest.TestCase):
         self.assertEqual(params[0], G009)
 
     def test_cluster_scan_and_route_by_guid(self):
+        steps = [{"SeqNo": "104", "HeadOdr": 104, "IsCombine": 0}]
         with patch.object(mes_scope, "scope", return_value=self.SC), \
                 patch.object(mes_scope, "route_of_mom", return_value="ROUTE") as rom, \
-                patch.object(tv.db, "query", return_value=[]) as q:
-            tv._scan_count_for_cluster(OLD, 104)
+                patch.object(tv.db, "query",
+                             side_effect=lambda s, p=None: steps if "tRouteDS" in s else []) as q:
+            tv._scan_count_for_cluster(OLD, 104, D(2026, 12, 4), D(2026, 12, 4))
         rom.assert_called_once_with(G009)
-        sql, params = q.call_args.args
+        (_r_sql, r_params), (sql, params) = (c.args for c in q.call_args_list)
+        self.assertEqual(r_params, ("ROUTE",))
         self.assertIn("rw.MOM_guid = ?", sql)
-        self.assertEqual(params[:3], ["ROUTE", 104, G009])
+        self.assertEqual(params[0], G009)
 
     def test_trap_new_name_scans_go_to_009_not_to_to3_plan(self):
         """Scan mang tên mới (guid 009) về 009; kế hoạch Tổ 3 trùng tên chỉ nhận guid của 006."""

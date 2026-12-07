@@ -290,6 +290,15 @@ def scope(mono: str) -> MesScope:
     return result
 
 
+_clear_hooks: list = []
+
+
+def on_clear(fn) -> None:
+    """Đăng ký hàm xoá cache phụ thuộc (vd cache scan / response của TV)."""
+    if fn not in _clear_hooks:
+        _clear_hooks.append(fn)
+
+
 def clear_cache() -> None:
     global _guid_col, _ensure_at
     with _lock:
@@ -297,6 +306,8 @@ def clear_cache() -> None:
         _route_cache.clear()
         _guid_col = None
         _ensure_at = 0.0
+    for fn in list(_clear_hooks):
+        fn()
 
 
 _ENSURE_EVERY_SEC = 600

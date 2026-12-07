@@ -10,6 +10,7 @@ Data endpoints under /api/tv/*.
 """
 from __future__ import annotations
 
+import copy
 import math
 import os
 import threading
@@ -405,6 +406,176 @@ def _resolve_route_step_to_station_guids(
     return [r["Station_guid"] for r in rows]
 
 
+# ---------------------------------------------------------------------------
+# Đếm scan theo cụm: 1 query (SeqNo, ngày) cho cả route, tính cụm trong Python.
+# Scan MSD không bao giờ chèn lùi ngày (ShtDate = ngày InsertTime) -> phần các ngày
+# trước hôm nay là bất biến, cache 6 giờ; mỗi request chỉ query thêm hôm nay.
+# ---------------------------------------------------------------------------
+_ROUTE_STEPS_CACHE: dict[str, tuple[float, list]] = {}
+_ROUTE_STEPS_TTL_SEC = 300
+_SEQ_DAILY_CACHE: dict[tuple, tuple[float, dict]] = {}
+_SEQ_DAILY_TTL_SEC = 6 * 3600
+_SEQ_DAILY_MAX = 500
+_seq_cache_lock = threading.Lock()
+
+
+def _norm_seq(v: Any) -> str:
+    """SeqNo so khớp như SQL Server (collation CI, bỏ khoảng trắng cuối)."""
+    return str(v).rstrip().upper()
+
+
+def _route_steps(route_guid: Optional[str]) -> list[tuple[str, Any, bool]]:
+    """[(SeqNo chuẩn hoá, HeadOdr, IsCombine), ...] của route — cache 5 phút."""
+    if not route_guid:
+        return []
+    now = _time_mod.monotonic()
+    hit = _ROUTE_STEPS_CACHE.get(route_guid)
+    if hit and now - hit[0] < _ROUTE_STEPS_TTL_SEC:
+        return hit[1]
+    rows = db.query(
+        """
+        ;WITH Steps AS (
+          SELECT ds.Odr, ds.SeqNo, ds.IsCombine,
+                 MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
+                   OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr
+          FROM {MES_DB}.dbo.tRouteDS ds
+          WHERE ds.RouteM_guid = ?
+        )
+        SELECT SeqNo, HeadOdr, IsCombine FROM Steps
+        """,
+        (route_guid,),
+    )
+    steps = [(_norm_seq(r["SeqNo"]), r["HeadOdr"], bool(r["IsCombine"])) for r in rows]
+    _ROUTE_STEPS_CACHE[route_guid] = (now, steps)
+    return steps
+
+
+def _cluster_seqs(steps: list, route_step_odr: Any, head_only: bool = False) -> set[str]:
+    return {seq for seq, head, comb in steps
+            if head == route_step_odr and not (head_only and comb)}
+
+
+def _query_seq_daily(sc: mes_scope.MesScope, lo: Optional[date], hi: date) -> dict:
+    """{(SeqNo chuẩn hoá, ShtDate): số scan QcOdr=0} của MO trong [lo, hi] (+ qty_clause)."""
+    win_sql, win_params = sc.qty_clause()
+    where, params = f"{sc.mo()} = ? AND rw.QcOdr = 0", [sc.key]
+    if lo is not None:
+        where += " AND rw.ShtDate BETWEEN ? AND ?"
+        params += [lo, hi]
+    else:
+        where += " AND rw.ShtDate <= ?"
+        params.append(hi)
+    rows = db.query(
+        f"""
+        SELECT rw.SeqNo, rw.ShtDate, COUNT(*) AS Qty
+        FROM {{MES_DB}}.dbo.tRecentWork rw
+        WHERE {where}{win_sql}
+        GROUP BY rw.SeqNo, rw.ShtDate
+        """,
+        params + win_params,
+    )
+    out: dict[tuple[str, date], int] = {}
+    for r in rows:
+        k = (_norm_seq(r["SeqNo"]), _as_date(r["ShtDate"]))
+        out[k] = out.get(k, 0) + int(r["Qty"] or 0)
+    return out
+
+
+def _seq_daily(sc: mes_scope.MesScope, lo: Optional[date], hi: Optional[date]) -> dict:
+    """Như _query_seq_daily; phần các ngày < hôm nay lấy từ cache (bất biến)."""
+    hi = hi or date.max
+    frozen_hi = min(hi, date.today() - timedelta(days=1))
+    out: dict[tuple[str, date], int] = {}
+    if lo is None or lo <= frozen_hi:
+        win_sql, win_params = sc.qty_clause()
+        key = (sc.mo(), sc.key, win_sql, tuple(win_params), lo, frozen_hi)
+        now = _time_mod.monotonic()
+        hit = _SEQ_DAILY_CACHE.get(key)
+        if hit and now - hit[0] < _SEQ_DAILY_TTL_SEC:
+            frozen = hit[1]
+        else:
+            frozen = _query_seq_daily(sc, lo, frozen_hi)
+            with _seq_cache_lock:
+                if len(_SEQ_DAILY_CACHE) >= _SEQ_DAILY_MAX:
+                    _SEQ_DAILY_CACHE.clear()
+                _SEQ_DAILY_CACHE[key] = (now, frozen)
+        out.update(frozen)
+    live_lo = frozen_hi + timedelta(days=1) if lo is None or lo <= frozen_hi else lo
+    if live_lo <= hi:
+        out.update(_query_seq_daily(sc, live_lo, hi))
+    return out
+
+
+def _cluster_count(daily: dict, seqs: set[str], sc: mes_scope.MesScope,
+                   lo: Optional[date], hi: Optional[date], *, alloc: bool = False) -> int:
+    """Số scan của cụm = min qua các SeqNo của cụm có scan trong [lo, hi].
+
+    ``alloc``: cụm ra sản lượng — chia ngày giao nhau (tách nhu cầu mẹ) như TV-1;
+    cụm khác chỉ lấy ngày trong khoảng dữ liệu của kế hoạch.
+    """
+    per_seq: dict[str, int] = {}
+    for (seq, d), qty in daily.items():
+        if seq not in seqs or (lo is not None and d < lo) or (hi is not None and d > hi):
+            continue
+        if alloc:
+            if not sc.qty_covers(d):
+                continue
+            qty = sc.alloc(d, qty)
+        elif not sc.covers(d):
+            continue
+        per_seq[seq] = per_seq.get(seq, 0) + qty
+    return min(per_seq.values()) if per_seq else 0
+
+
+def clear_response_cache() -> None:
+    """Xoá cache response TV (gọi sau mọi thao tác ghi: admin/entry sửa kế hoạch, mục tiêu...)."""
+    with _resp_guard:
+        _RESP_CACHE.clear()
+
+
+def clear_scan_caches() -> None:
+    with _seq_cache_lock:
+        _SEQ_DAILY_CACHE.clear()
+    _ROUTE_STEPS_CACHE.clear()
+    clear_response_cache()
+
+
+mes_scope.on_clear(clear_scan_caches)   # tách nhu cầu / ngày giao nhau / guid đổi
+
+
+# ---------------------------------------------------------------------------
+# Cache response TV ngắn hạn + single-flight: nhiều màn hình cùng mono/ngày refresh
+# 60 s -> chỉ 1 request tính, các request cùng lúc chờ kết quả đó. Không cache lỗi.
+# ---------------------------------------------------------------------------
+_RESP_TTL_TODAY_SEC = 30
+_RESP_TTL_PAST_SEC = 600
+_RESP_MAX = 500
+_RESP_CACHE: dict[tuple, tuple[float, Any]] = {}
+_RESP_LOCKS: dict[tuple, threading.Lock] = {}
+_resp_guard = threading.Lock()
+
+
+def _cached_response(kind: str, mono: str, the_date: date, compute) -> Any:
+    key = (kind, mono, the_date)
+    ttl = _RESP_TTL_PAST_SEC if the_date < date.today() else _RESP_TTL_TODAY_SEC
+    hit = _RESP_CACHE.get(key)
+    if hit and _time_mod.monotonic() - hit[0] < ttl:
+        return copy.deepcopy(hit[1])
+    with _resp_guard:
+        lock = _RESP_LOCKS.setdefault(key, threading.Lock())
+    with lock:
+        hit = _RESP_CACHE.get(key)          # request khác vừa tính xong
+        if hit and _time_mod.monotonic() - hit[0] < ttl:
+            return copy.deepcopy(hit[1])
+        value = compute()
+        with _resp_guard:
+            if len(_RESP_CACHE) >= _RESP_MAX:
+                _RESP_CACHE.clear()
+                _RESP_LOCKS.clear()
+            _RESP_CACHE[key] = (_time_mod.monotonic(), value)
+    return copy.deepcopy(value)
+
+
 def _scan_count_for_cluster(
     mono: str, route_step_odr: int,
     from_date: Optional[date] = None,
@@ -413,7 +584,7 @@ def _scan_count_for_cluster(
     head_only: bool = False,
     alloc: bool = False,
 ) -> int:
-    """Số scan (cumulative qty) cho cluster — single query.
+    """Số scan (cumulative qty) cho cluster.
 
     ``head_only`` is used for the first configured cluster when calculating
     WIP.  Combined route steps can have a different scan-to-piece ratio, so
@@ -421,50 +592,12 @@ def _scan_count_for_cluster(
     ``alloc``: cụm ra sản lượng (cụm cuối) — chia ngày giao nhau giữa kế hoạch
     tách mới/cũ; cụm khác giữ scan theo khoảng ngày.
     """
-    where_date = ""
-    seq_filter = "AND IsCombine = 0" if head_only else ""
     sc = mes_scope.scope(mono)
-    params: list[Any] = [mes_scope.route_for(sc), route_step_odr, sc.key]
-    if from_date and to_date:
-        where_date = "AND rw.ShtDate BETWEEN ? AND ?"
-        params.extend([from_date, to_date])
-    elif to_date:
-        where_date = "AND rw.ShtDate <= ?"
-        params.append(to_date)
-    win_sql, win_params = sc.qty_clause() if alloc else sc.clause()
-    where_date += win_sql
-    params.extend(win_params)
-
-    rows = db.query(
-        f"""
-        ;WITH Steps AS (
-          SELECT ds.Odr, ds.SeqNo, ds.IsCombine,
-                 MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
-                   OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr
-          FROM {{MES_DB}}.dbo.tRouteDS ds
-          WHERE ds.RouteM_guid = ?
-        ),
-        ClusterSeqs AS (
-          SELECT DISTINCT SeqNo FROM Steps
-          WHERE HeadOdr = ? {seq_filter}
-        )
-        SELECT cs.SeqNo, rw.ShtDate, COUNT(*) AS Qty
-        FROM ClusterSeqs cs
-        JOIN {{MES_DB}}.dbo.tRecentWork rw ON rw.SeqNo = cs.SeqNo
-        WHERE {sc.mo()} = ? AND rw.QcOdr = 0 {where_date}
-        GROUP BY cs.SeqNo, rw.ShtDate
-        """,
-        params,
-    )
-    if not rows:
+    seqs = _cluster_seqs(_route_steps(mes_scope.route_for(sc)), route_step_odr, head_only)
+    if not seqs:
         return 0
-    per_seq: dict[Any, int] = {}
-    for r in rows:
-        qty = int(r["Qty"] or 0)
-        if alloc:
-            qty = sc.alloc(_as_date(r["ShtDate"]), qty)
-        per_seq[r["SeqNo"]] = per_seq.get(r["SeqNo"], 0) + qty
-    return min(per_seq.values())
+    lo = from_date if (from_date and to_date) else None
+    return _cluster_count(_seq_daily(sc, lo, to_date), seqs, sc, lo, to_date, alloc=alloc)
 
 
 def _configured_last_cluster(plan: dict) -> Optional[dict]:
@@ -936,20 +1069,43 @@ def _kcs_bulk(mono: str, the_date: date, qc_filter: Optional[tuple] = None) -> d
     st_sql, st_params = _station_clause(qc_stno)
     sc = mes_scope.scope(mono)
     win_sql, win_params = sc.qty_clause()
-    rows = db.query(
-        f"""
-        SELECT rw.ShtDate, rw.BeginTime,
-               SUM(rw.Qty) AS Qty, SUM(rw.DefectiveQty) AS DefQty
-        FROM {{MES_DB}}.dbo.tRecentWork rw
-        INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
-        WHERE rw.SeqNo = ?{st_sql}
-          AND {sc.mo()} = ? AND rw.ShtDate <= ?{win_sql}
-          AND rw.QcOdr = 0
-          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
-        GROUP BY rw.ShtDate, rw.BeginTime
-        """,
-        (qc_seq, *st_params, sc.key, the_date, *win_params),
-    )
+
+    def fetch(lo: Optional[date], hi: date, by_time: bool) -> list[dict]:
+        if by_time:
+            cols, grp = "rw.ShtDate, rw.BeginTime", "rw.ShtDate, rw.BeginTime"
+        else:
+            cols, grp = "rw.ShtDate, CAST(NULL AS datetime) AS BeginTime", "rw.ShtDate"
+        lo_sql, lo_params = (" AND rw.ShtDate >= ?", [lo]) if lo is not None else ("", [])
+        return db.query(
+            f"""
+            SELECT {cols},
+                   SUM(rw.Qty) AS Qty, SUM(rw.DefectiveQty) AS DefQty
+            FROM {{MES_DB}}.dbo.tRecentWork rw
+            INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
+            WHERE rw.SeqNo = ?{st_sql}
+              AND {sc.mo()} = ? AND rw.ShtDate <= ?{lo_sql}{win_sql}
+              AND rw.QcOdr = 0
+              AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
+            GROUP BY {grp}
+            """,
+            (qc_seq, *st_params, sc.key, hi, *lo_params, *win_params),
+        )
+
+    # Ngày trước ngày xem (và trước hôm nay) bất biến -> gom theo ngày, cache;
+    # chỉ ngày xem (hoặc từ hôm nay) đọc theo BeginTime để chia mốc giờ.
+    frozen_hi = min(the_date, date.today()) - timedelta(days=1)
+    key = ("kcs", qc_seq, qc_stno, sc.mo(), sc.key, win_sql, tuple(win_params), frozen_hi)
+    now = _time_mod.monotonic()
+    hit = _SEQ_DAILY_CACHE.get(key)
+    if hit and now - hit[0] < _SEQ_DAILY_TTL_SEC:
+        frozen_rows = hit[1]
+    else:
+        frozen_rows = fetch(None, frozen_hi, by_time=False)
+        with _seq_cache_lock:
+            if len(_SEQ_DAILY_CACHE) >= _SEQ_DAILY_MAX:
+                _SEQ_DAILY_CACHE.clear()
+            _SEQ_DAILY_CACHE[key] = (now, frozen_rows)
+    rows = list(frozen_rows) + fetch(frozen_hi + timedelta(days=1), the_date, by_time=True)
     cum_def = 0
     today_def = 0
     hourly: dict[int, int] = {i: 0 for i in range(1, 6)}
@@ -1151,6 +1307,10 @@ def api_tv1(
     mono: str = Query(..., description="MONo full string"),
     the_date: date = Query(..., alias="date"),
 ):
+    return _cached_response("tv1", mono, the_date, lambda: _api_tv1_impl(mono, the_date))
+
+
+def _api_tv1_impl(mono: str, the_date: date):
     from .flat_tv import PREFIX, dashboard
     if mono.startswith(PREFIX):
         return dashboard(1, mono, the_date)
@@ -1319,6 +1479,10 @@ def api_tv2(
     mono: str = Query(..., description="MONo full string"),
     the_date: date = Query(..., alias="date"),
 ):
+    return _cached_response("tv2", mono, the_date, lambda: _api_tv2_impl(mono, the_date))
+
+
+def _api_tv2_impl(mono: str, the_date: date):
     from .flat_tv import PREFIX, dashboard
     if mono.startswith(PREFIX):
         return dashboard(2, mono, the_date)
@@ -1338,9 +1502,14 @@ def api_tv2(
     target_cutoff_slot, target_cutoff_label = _target_cutoff_slot(the_date)
     target_current = _target_until_cutoff(target_full_day, target_cutoff_slot)
 
-    # Tính qty/ngày + lũy kế cho từng cụm 1..6
+    # Tính qty/ngày + lũy kế cho từng cụm 1..6 — scan (SeqNo, ngày) lấy 1 lần cho cả route.
     clusters_data = []
     out_cluster = _configured_last_cluster(plan)
+    sc = mes_scope.scope(mono)
+    steps = _route_steps(mes_scope.route_for(sc))
+    cum_lo = first_hang
+    daily = (_seq_daily(sc, min(cum_lo, the_date) if cum_lo else None, the_date)
+             if any((c["RouteStepOdr"] or 0) > 0 for c in plan["Cluster"]) else {})
     for c in sorted(plan["Cluster"], key=lambda x: x["ClusterOrder"]):
         odr = c["RouteStepOdr"]
         role = c["Role"]
@@ -1359,8 +1528,9 @@ def api_tv2(
             today_qty = _output_kcs(mono, the_date, the_date)["Qty"]
             cum_qty = _output_kcs(mono, first_hang, the_date)["Qty"]
         else:
-            today_qty = _scan_count_for_cluster(mono, odr, the_date, the_date, alloc=is_out)
-            cum_qty = _scan_count_for_cluster(mono, odr, first_hang, the_date, alloc=is_out)
+            seqs = _cluster_seqs(steps, odr)
+            today_qty = _cluster_count(daily, seqs, sc, the_date, the_date, alloc=is_out)
+            cum_qty = _cluster_count(daily, seqs, sc, cum_lo, the_date, alloc=is_out)
         cluster_carryover = int(c.get("CarryoverQty") or 0)
         clusters_data.append({
             "Order": c["ClusterOrder"],
@@ -1672,6 +1842,10 @@ def api_tv4(
     mono: str = Query(..., description="MONo full string"),
     the_date: date = Query(..., alias="date"),
 ):
+    return _cached_response("tv4", mono, the_date, lambda: _api_tv4_impl(mono, the_date))
+
+
+def _api_tv4_impl(mono: str, the_date: date):
     from .flat_tv import PREFIX, dashboard
     if mono.startswith(PREFIX):
         return dashboard(4, mono, the_date)

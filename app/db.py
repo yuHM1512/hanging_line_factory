@@ -11,6 +11,7 @@ dùng nó làm APP_DB.
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from typing import Any, Iterable
 
@@ -52,15 +53,27 @@ def _expand(sql: str) -> str:
     return sql.replace("{MES_DB}", MES_DB)
 
 
+# HANGING_SQL_TIMING=1 -> log mọi db.query chậm hơn 0,5 s (đo đạc hiệu năng).
+_SQL_TIMING = os.getenv("HANGING_SQL_TIMING", "").lower() in ("1", "true", "yes")
+_SQL_SLOW_SEC = 0.5
+
+
 def query(sql: str, params: Iterable[Any] | None = None, *, timeout: int | None = None) -> list[dict]:
     """Run a parameterised query and return list of dict rows."""
+    t0 = time.perf_counter()
     with get_conn() as conn:
         conn.timeout = timeout if timeout is not None else QUERY_TIMEOUT
         cur = conn.cursor()
         cur.execute(_expand(sql), tuple(params) if params else ())
         cols = [c[0] for c in cur.description] if cur.description else []
         rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-        return rows
+    if _SQL_TIMING:
+        dt = time.perf_counter() - t0
+        if dt > _SQL_SLOW_SEC:
+            head = " ".join(sql.split())[:140]
+            print(f"[sql] {dt * 1000:.0f}ms {len(rows)} rows: {head}"
+                  .encode("ascii", "replace").decode(), flush=True)
+    return rows
 
 
 def ping() -> dict:

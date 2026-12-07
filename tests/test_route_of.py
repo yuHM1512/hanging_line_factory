@@ -1,5 +1,6 @@
 """Tra route MES theo RouteM_guid: MO bị đổi tên trên MES (tMOM.MONo đổi, scan giữ tên cũ)."""
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from app import admin, entry, mes_scope, tv
@@ -63,13 +64,17 @@ class RouteQueriesTests(unittest.TestCase):
 
     def test_scan_count_uses_route_guid_and_scan_mono(self):
         sc = mes_scope.MesScope("PL-26-351265-SS27-009")
+        steps = [{"SeqNo": "104", "HeadOdr": 104, "IsCombine": 0}]
         with patch.object(mes_scope, "scope", return_value=sc), \
                 patch.object(mes_scope, "route_of", return_value=(MOM, ROUTE)), \
-                patch.object(tv.db, "query", return_value=[]) as q:
-            tv._scan_count_for_cluster("PL-26-351265-SS27-009", 104)
-        sql, params = q.call_args.args
-        self.assertNotIn("tMOM", sql)
-        self.assertEqual(params[:3], [ROUTE, 104, "PL-26-351265-SS27-009"])
+                patch.object(tv.db, "query",
+                             side_effect=lambda s, p=None: steps if "tRouteDS" in s else []) as q:
+            tv._scan_count_for_cluster("PL-26-351265-SS27-009", 104, date(2026, 12, 1), date(2026, 12, 1))
+        (route_sql, route_params), (scan_sql, scan_params) = (c.args for c in q.call_args_list)
+        self.assertNotIn("tMOM", route_sql)
+        self.assertEqual(route_params, (ROUTE,))
+        self.assertIn("rw.MONo = ?", scan_sql)
+        self.assertEqual(scan_params[0], "PL-26-351265-SS27-009")
 
     def test_cluster_groups_and_stations(self):
         with patch.object(admin, "_resolve_canonical_mono", return_value="PL-26-351265-SS27-009"), \

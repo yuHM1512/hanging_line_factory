@@ -58,9 +58,11 @@ class SplitQueriesTests(unittest.TestCase):
         with patch.object(mes_scope, "scope", return_value=sc), \
                 patch.object(tv.db, "query", return_value=[]) as q:
             tv._kcs_bulk("#B-3", D(2026, 8, 14), ("104", None))
-        sql, params = q.call_args.args
+        (past_sql, past_params), (sql, params) = (c.args for c in q.call_args_list)
+        # ngày trước gom theo ngày (cache), ngày xem đọc theo giờ; cả hai giới hạn từ 01/08
+        self.assertEqual(past_params, ("104", "#352847", D(2026, 8, 13), D(2026, 8, 1)))
         self.assertIn("rw.ShtDate >= ?", sql)
-        self.assertEqual(params, ("104", "#352847", D(2026, 8, 14), D(2026, 8, 1)))
+        self.assertEqual(params, ("104", "#352847", D(2026, 8, 14), D(2026, 8, 14), D(2026, 8, 1)))
 
     def test_output_by_plan_splits_one_source_mono(self):
         mes_rows = [{"MONo": "#352847", "work_date": "2026-07-31", "Qty": 10},
@@ -122,7 +124,9 @@ class OverlapTests(unittest.TestCase):
     def test_kcs_bulk_old_plan_gets_remainder_on_overlap_day(self):
         rows = [{"ShtDate": D(2026, 7, 31), "BeginTime": None, "Qty": 100, "DefQty": 2},
                 {"ShtDate": D(2026, 8, 1), "BeginTime": None, "Qty": 200, "DefQty": 5}]
-        with patch.object(mes_scope, "scope", return_value=self.A),                 patch.object(tv.db, "query", return_value=rows) as q:
+        with patch.object(mes_scope, "scope", return_value=self.A), \
+                patch.object(tv.db, "query",
+                             side_effect=lambda s, p=None: rows[:1] if "CAST(NULL" in s else rows[1:]) as q:
             out = tv._kcs_bulk("#352847", D(2026, 8, 1), ("104", None))
         self.assertIn("rw.ShtDate IN (?)", q.call_args.args[0].replace("?,?", "?"))
         self.assertEqual(out["cum"], {"Qty": 270, "Def": 2})

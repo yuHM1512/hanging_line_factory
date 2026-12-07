@@ -142,6 +142,24 @@ def startup_auto_sync() -> None:
                 logger.info("SAM auto-sync thread started (interval=%sm)", _SAM_SYNC_INTERVAL)
 
 
+_SLOW_TV_MS = 2000
+
+
+@app.middleware("http")
+async def tv_timing_and_cache(request: Request, call_next):  # noqa: ANN001
+    """Log request /tv/api/* > 2 s; thao tác ghi thành công -> xoá cache response TV."""
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    ms = (time.perf_counter() - t0) * 1000
+    path = request.url.path
+    if path.startswith("/tv/api/") and ms > _SLOW_TV_MS:
+        print(f"[slow] {path}?{request.url.query} {ms:.0f}ms"
+              .encode("ascii", "replace").decode(), flush=True)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400:
+        tv.clear_response_cache()
+    return response
+
+
 @app.get("/")
 def index(request: Request):
     user = auth.get_session_user(request)
