@@ -7,6 +7,12 @@ from app import tv
 class TV1Cluster6FilterTests(unittest.TestCase):
     def setUp(self):
         tv._CLUSTER6_QC_CACHE.clear()
+        # Kế hoạch thường: MONo MSD = MONo app, không giới hạn ngày (không đụng DB thật).
+        for name, kw in (("scope", {"side_effect": tv.mes_scope.MesScope}),
+                         ("route_of", {"return_value": (None, None)})):
+            p = patch.object(tv.mes_scope, name, **kw)
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_uses_cluster6_last_seq_all_stations(self):
         plan = {"Cluster": [
@@ -14,6 +20,7 @@ class TV1Cluster6FilterTests(unittest.TestCase):
             {"ClusterOrder": 6, "RouteStepOdr": 40, "Role": "normal"},
         ]}
         with patch.object(tv.db, "query", return_value=[{"SeqNo": "45"}]) as q, \
+             patch.object(tv.mes_scope, "route_of", return_value=("MOM-1", "ROUTE-1")), \
              patch.object(tv, "_last_qc_filter") as legacy:
             self.assertEqual(tv._tv1_qc_filter("MO-1", plan), ("45", None))
         legacy.assert_not_called()
@@ -22,7 +29,9 @@ class TV1Cluster6FilterTests(unittest.TestCase):
         self.assertNotIn("IsLastSeq", sql)
         self.assertIn("ORDER BY cs.Odr DESC", sql)
         self.assertNotIn("StNo", sql)
-        self.assertEqual(params, ("MO-1", 40, "MO-1"))
+        self.assertIn("ds.RouteM_guid = ?", sql)
+        self.assertNotIn("tMOM", sql)              # MO bị đổi tên: tra route theo guid
+        self.assertEqual(params, ("ROUTE-1", 40, "MO-1"))
 
     def test_falls_back_without_cluster6_route(self):
         plan = {"Cluster": [{"ClusterOrder": 6, "RouteStepOdr": 0, "Role": "last"}]}

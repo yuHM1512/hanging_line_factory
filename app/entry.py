@@ -251,10 +251,9 @@ def api_stations(
                  rm.guid AS RouteM_guid
           FROM {MES_DB}.dbo.tRouteDS ds
           JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-          JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-          LEFT JOIN {MES_DB}.dbo.tMOSeqM sm ON sm.MOM_guid = mm.guid
+          LEFT JOIN {MES_DB}.dbo.tMOSeqM sm ON sm.MOM_guid = rm.MOM_guid
           LEFT JOIN {MES_DB}.dbo.tMOSeqD sd ON sd.MOSeqM_guid = sm.guid AND sd.SeqNo = ds.SeqNo
-          WHERE mm.MONo = ?
+          WHERE ds.RouteM_guid = ?
         ),
         Groups AS (
           -- FOR XML PATH thay STRING_AGG (STRING_AGG cần SQL 2017+)
@@ -277,7 +276,7 @@ def api_stations(
         FROM Groups g
         ORDER BY g.HeadOdr
         """,
-        (mes_scope.scope(mono).mono,),
+        (mes_scope.route_guid(mono),),
     )
     if not rows:
         raise HTTPException(400, "Kế hoạch chưa có danh sách công đoạn")

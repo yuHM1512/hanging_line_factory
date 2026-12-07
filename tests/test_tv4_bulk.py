@@ -46,7 +46,7 @@ class TV4BulkTests(unittest.TestCase):
 
         with patch.object(tv, "_resolve_plan_full", return_value=plan), \
              patch.object(tv, "get_holidays", return_value=set()), \
-             patch.object(tv.db, "query", side_effect=fake_query):
+             patch.object(tv.mes_scope, "route_of", return_value=("MOM-1", "ROUTE-1")),              patch.object(tv.db, "query", side_effect=fake_query):
             res = tv.api_tv4(mono="MO-1", the_date=date(2026, 11, 4))
 
         days = res["days"]

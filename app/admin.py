@@ -1745,13 +1745,12 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
                 """
                 ;WITH RouteSeq AS (
                     SELECT ds.Odr, ds.SeqNo, COALESCE(sd.SeqName, ds.SeqNo) AS SeqName
-                    FROM {MES_DB}.dbo.tMOM mm
-                    JOIN {MES_DB}.dbo.tRouteM rm ON rm.MOM_guid = mm.guid
-                    JOIN {MES_DB}.dbo.tRouteDS ds ON ds.RouteM_guid = rm.guid
-                    LEFT JOIN {MES_DB}.dbo.tMOSeqM sm ON sm.MOM_guid = mm.guid
+                    FROM {MES_DB}.dbo.tRouteDS ds
+                    JOIN {MES_DB}.dbo.tRouteM rm ON rm.guid = ds.RouteM_guid
+                    LEFT JOIN {MES_DB}.dbo.tMOSeqM sm ON sm.MOM_guid = rm.MOM_guid
                     LEFT JOIN {MES_DB}.dbo.tMOSeqD sd
                       ON sd.MOSeqM_guid = sm.guid AND sd.SeqNo = ds.SeqNo
-                    WHERE mm.MONo = ?
+                    WHERE ds.RouteM_guid = ?
                       AND ds.IsUsing = 1
                 )
                 SELECT
@@ -1782,7 +1781,7 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
                   AND w.EmpName IS NOT NULL AND LTRIM(RTRIM(w.EmpName)) <> ''
                 GROUP BY w.MONo, w.WorkLine, w.StNo, rs.Odr, rs.SeqNo, rs.SeqName, w.EmpID, w.EmpName
                 """,
-                (mes_mono, mes_mono, plan["DataFrom"], plan["DataTo"]),
+                (mes_scope.route_of(mes_mono)[1], mes_mono, plan["DataFrom"], plan["DataTo"]),
             )
 
             cur.execute(
@@ -2127,10 +2126,9 @@ _CLUSTER_GROUP_SQL = """
              rm.guid AS RouteM_guid
       FROM {MES_DB}.dbo.tRouteDS ds
       JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-      JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-      LEFT JOIN {MES_DB}.dbo.tMOSeqM sm ON sm.MOM_guid = mm.guid
+      LEFT JOIN {MES_DB}.dbo.tMOSeqM sm ON sm.MOM_guid = rm.MOM_guid
       LEFT JOIN {MES_DB}.dbo.tMOSeqD sd ON sd.MOSeqM_guid = sm.guid AND sd.SeqNo = ds.SeqNo
-      WHERE mm.MONo = ?
+      WHERE ds.RouteM_guid = ?
     ),
     Groups AS (
       SELECT HeadOdr,
@@ -2201,7 +2199,7 @@ def api_cluster_groups(nhu_cau_me: str):
         raise HTTPException(404, f"Không tìm thấy NhuCauCon '{nhu_cau_me}'")
     return {
         "MONo": mono,
-        "Groups": db.query(_CLUSTER_GROUP_SQL, (mono,)) + db.query(
+        "Groups": db.query(_CLUSTER_GROUP_SQL, (mes_scope.route_of(mono)[1],)) + db.query(
             "SELECT -o.ID AS RouteStepOdr, o.Name AS GroupLabel, "
             "'flat' AS Source, N'Chuyền bệt' AS StationNos "
             "FROM app.tFlatOperation o JOIN app.tDemandRoot d ON d.NhuCauMe=o.NhuCauMe "

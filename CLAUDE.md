@@ -290,7 +290,8 @@ Thêm migration mới: tạo file `0NN_<tên>.sql`, chạy `.\run.ps1 -Migrate`.
 3. **Admin router** (`admin.py`) rất lớn (~1700 dòng) — khi sửa, chú ý không làm vỡ `_do_sync_to_qlcl()` vì auto-sync thread dùng trực tiếp hàm này.
 4. **TV pages** không có authentication — đừng đưa thông tin nhạy cảm lên TV endpoints.
 5. **Tách nhu cầu mẹ (migration 024)**: một MONo MSD có thể thuộc nhiều kế hoạch nối tiếp (`tPlanMaster.MesMONo` + `DataFromDate`/`DataToDate`). Query MSD theo 1 kế hoạch phải đi qua `mes_scope.scope(mono)` (dùng `.mono` + `.clause()`); query gom nhiều kế hoạch dùng `mes_scope.mes_mono_sql()` / `window_sql()` / `owner_of()`. Không lọc `rw.MONo = <MONo app>` trực tiếp. **Ngày giao nhau** (migration 025, `app.tPlanSplitOverlap`): vài ngày đầu của kế hoạch tách, SẢN LƯỢNG ra chuyền chia kế hoạch mới = min(QtyNew, ALL), kế hoạch cũ = phần còn lại — query sản lượng dùng `qty_clause()` + `alloc()` / `alloc_slots()` (gom nhiều kế hoạch: `split_qty()`); scan chi tiết (cụm trên, lỗi, nhân sự, /quality) vẫn theo khoảng ngày.
-6. **PLAN_CANDIDATE_START_DATE** trong admin.py hardcode `2026-04-18` — đây là ngày bắt đầu có dữ liệu thực tế của xưởng.
+6. **Tra route MES theo `RouteM_guid`, không theo `tMOM.MONo`**: MES cho đổi tên MO, scan cũ trong `tRecentWork` giữ tên cũ nên `JOIN tMOM ... WHERE mm.MONo = ?` sẽ trả rỗng. Query `tRouteDS`/`tRouteDT` dùng `WHERE ds.RouteM_guid = ?` với `mes_scope.route_of(<MONo MSD>)[1]` (hoặc `mes_scope.route_guid(<MONo app>)`); tên công đoạn join `tMOSeqM sm ON sm.MOM_guid = rm.MOM_guid`. `route_of`: `tMOM` có đúng 1 route → dùng luôn; tên mất (đổi tên) hoặc nhiều route → route của scan mới nhất (`ORDER BY ShtDate DESC` theo clustered index — `tRecentWork` không có index MONo, không `GROUP BY` cả bảng). Chỉ giữ tra theo tên ở danh sách MONo ứng viên và kiểm tra trùng tên khi tách nhu cầu.
+7. **PLAN_CANDIDATE_START_DATE** trong admin.py hardcode `2026-04-18` — đây là ngày bắt đầu có dữ liệu thực tế của xưởng.
 
 ---
 

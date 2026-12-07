@@ -202,6 +202,72 @@ def scope(mono: str) -> MesScope:
 def clear_cache() -> None:
     with _lock:
         _cache.clear()
+        _route_cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# Route của 1 MONo MSD (MES cho đổi tên MO: tMOM.MONo đổi, scan cũ giữ tên cũ)
+# ---------------------------------------------------------------------------
+_ROUTE_TTL_SEC = 300
+_route_cache: dict[str, tuple[float, tuple[Optional[str], Optional[str]]]] = {}
+_route_multi_warned: set[str] = set()
+
+
+def route_of(mes_mono: str) -> tuple[Optional[str], Optional[str]]:
+    """(MOM_guid, RouteM_guid) của 1 MONo MSD (truyền ``scope(mono).mono``). Cache 5 phút.
+
+    1. ``tMOM.MONo`` = tên, MO có đúng 1 tRouteM -> dùng luôn (MO bình thường, ~1ms).
+    2. Tên không còn trong tMOM (MO bị đổi tên) hoặc MO có nhiều tRouteM -> route của
+       scan mới nhất mang MONo đó trong tRecentWork. ``ORDER BY ShtDate DESC`` đi theo
+       clustered index (ShtDate, nid) nên dừng ở dòng khớp đầu tiên, không quét cả bảng.
+    3. Chưa có scan + nhiều route -> route tạo sau cùng. Không có gì -> (None, None).
+    """
+    key = (mes_mono or "").strip()
+    if not key:
+        return (None, None)
+    now = time.monotonic()
+    with _lock:
+        hit = _route_cache.get(key)
+        if hit and now - hit[0] < _ROUTE_TTL_SEC:
+            return hit[1]
+
+    by_name = db.query(
+        "SELECT CAST(mm.guid AS varchar(50)) AS MOM_guid, CAST(rm.guid AS varchar(50)) AS RouteM_guid "
+        "FROM {MES_DB}.dbo.tMOM mm JOIN {MES_DB}.dbo.tRouteM rm ON rm.MOM_guid = mm.guid "
+        "WHERE mm.MONo = ? ORDER BY rm.InsertTime DESC",
+        (key,),
+    )
+    if len(by_name) == 1:
+        result = (by_name[0]["MOM_guid"], by_name[0]["RouteM_guid"])
+    else:
+        scanned = db.query(
+            "SELECT TOP 1 CAST(rw.MOM_guid AS varchar(50)) AS MOM_guid, "
+            "CAST(rw.RouteM_guid AS varchar(50)) AS RouteM_guid "
+            "FROM {MES_DB}.dbo.tRecentWork rw "
+            "WHERE rw.MONo = ? AND rw.RouteM_guid IS NOT NULL "
+            "ORDER BY rw.ShtDate DESC, rw.nid DESC",
+            (key,),
+        )
+        if scanned:
+            result = (scanned[0]["MOM_guid"], scanned[0]["RouteM_guid"])
+        elif by_name:
+            result = (by_name[0]["MOM_guid"], by_name[0]["RouteM_guid"])
+        else:
+            result = (None, None)
+        if len(by_name) > 1 and key not in _route_multi_warned:
+            _route_multi_warned.add(key)
+            print(f"[mes_scope] MONo {key!r}: {len(by_name)} tRouteM, dung route {result[1]}"
+                  .encode("ascii", "replace").decode())
+    with _lock:
+        _route_cache[key] = (now, result)
+        if len(_route_cache) > 2000:
+            _route_cache.clear()
+    return result
+
+
+def route_guid(mono: str) -> Optional[str]:
+    """RouteM_guid của 1 MONo app (qua scope -> MONo MSD)."""
+    return route_of(scope(mono).mono)[1]
 
 
 def plan_windows() -> list[dict]:

@@ -389,18 +389,16 @@ def _resolve_route_step_to_station_guids(
           SELECT ds.Odr, ds.SeqNo,
                  MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
                    OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr,
-                 rm.guid AS RouteM_guid
+                 ds.RouteM_guid
           FROM {MES_DB}.dbo.tRouteDS ds
-          JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-          JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-          WHERE mm.MONo = ?
+          WHERE ds.RouteM_guid = ?
         )
         SELECT DISTINCT CAST(dt.Station_guid AS varchar(50)) AS Station_guid
         FROM Steps s
         JOIN {MES_DB}.dbo.tRouteDT dt ON dt.RouteM_guid = s.RouteM_guid AND dt.SeqNo = s.SeqNo
         WHERE s.HeadOdr = ?
         """,
-        (mes_scope.scope(mono).mono, route_step_odr),
+        (mes_scope.route_guid(mono), route_step_odr),
     )
     return [r["Station_guid"] for r in rows]
 
@@ -424,7 +422,7 @@ def _scan_count_for_cluster(
     where_date = ""
     seq_filter = "AND IsCombine = 0" if head_only else ""
     sc = mes_scope.scope(mono)
-    params: list[Any] = [sc.mono, route_step_odr, sc.mono]
+    params: list[Any] = [mes_scope.route_of(sc.mono)[1], route_step_odr, sc.mono]
     if from_date and to_date:
         where_date = "AND rw.ShtDate BETWEEN ? AND ?"
         params.extend([from_date, to_date])
@@ -442,9 +440,7 @@ def _scan_count_for_cluster(
                  MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
                    OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr
           FROM {{MES_DB}}.dbo.tRouteDS ds
-          JOIN {{MES_DB}}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-          JOIN {{MES_DB}}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-          WHERE mm.MONo = ?
+          WHERE ds.RouteM_guid = ?
         ),
         ClusterSeqs AS (
           SELECT DISTINCT SeqNo FROM Steps
@@ -495,13 +491,11 @@ def _last_cluster_route_odrs(plan: dict, mono: str) -> list[int]:
                      MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
                        OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr
               FROM {MES_DB}.dbo.tRouteDS ds
-              JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-              JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-              WHERE mm.MONo = ?
+              WHERE ds.RouteM_guid = ?
             )
             SELECT DISTINCT Odr FROM Steps WHERE HeadOdr = ?
             """,
-            (mes_scope.scope(mono).mono, route_step_odr),
+            (mes_scope.route_guid(mono), route_step_odr),
         )
         return sorted(int(r["Odr"]) for r in rows) or [route_step_odr]
     if route_step_odr < 0:
@@ -513,11 +507,9 @@ def _last_cluster_route_odrs(plan: dict, mono: str) -> list[int]:
         """
         SELECT DISTINCT ds.Odr
         FROM {MES_DB}.dbo.tRouteDS ds
-        JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-        JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-        WHERE mm.MONo = ? AND ds.SeqNo = ?
+        WHERE ds.RouteM_guid = ? AND ds.SeqNo = ?
         """,
-        (mes_scope.scope(mono).mono, qc_seq),
+        (mes_scope.route_guid(mono), qc_seq),
     )
     return sorted(int(r["Odr"]) for r in rows)
 
@@ -554,16 +546,14 @@ def _hourly_output_for_configured_last_cluster(plan: dict, mono: str, the_date: 
                  MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
                    OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr
           FROM {MES_DB}.dbo.tRouteDS ds
-          JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-          JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-          WHERE mm.MONo = ?
+          WHERE ds.RouteM_guid = ?
         )
         SELECT TOP 1 SeqNo
         FROM Steps
         WHERE HeadOdr = ?
         ORDER BY Odr DESC, SeqNo DESC
         """,
-        (sc.mono, route_step_odr),
+        (mes_scope.route_of(sc.mono)[1], route_step_odr),
     )
     if not seq_nos:
         return {i: 0 for i in range(1, 6)}
@@ -626,11 +616,13 @@ def _cluster6_qc_filter(mono: str, route_step_odr: int) -> tuple:
       → lấy 1 trạm sẽ thiếu ~1/2 sản lượng.
     Không xét StRole / IsLastSeq. Cache 5 phút (cấu hình có thể đổi).
     """
-    key = (mono, route_step_odr)
+    mes_mono = mes_scope.scope(mono).mono
+    key = (mes_mono, route_step_odr)
     hit = _CLUSTER6_QC_CACHE.get(key)
     now = _time_mod.monotonic()
     if hit and now - hit[0] < _CLUSTER6_QC_TTL_SEC:
         return hit[1]
+    mes_mono_route = mes_scope.route_of(mes_mono)[1]
     rows = db.query(
         """
         ;WITH Steps AS (
@@ -638,9 +630,7 @@ def _cluster6_qc_filter(mono: str, route_step_odr: int) -> tuple:
                  MAX(CASE WHEN ds.IsCombine = 0 THEN ds.Odr END)
                    OVER (ORDER BY ds.Odr ROWS UNBOUNDED PRECEDING) AS HeadOdr
           FROM {MES_DB}.dbo.tRouteDS ds
-          JOIN {MES_DB}.dbo.tRouteM rm ON ds.RouteM_guid = rm.guid
-          JOIN {MES_DB}.dbo.tMOM mm ON rm.MOM_guid = mm.guid
-          WHERE mm.MONo = ?
+          WHERE ds.RouteM_guid = ?
         ),
         ClusterSeqs AS (
           SELECT SeqNo, MAX(Odr) AS Odr FROM Steps
@@ -652,7 +642,7 @@ def _cluster6_qc_filter(mono: str, route_step_odr: int) -> tuple:
         GROUP BY rw.SeqNo, cs.Odr
         ORDER BY cs.Odr DESC
         """,
-        (mes_scope.scope(mono).mono, route_step_odr, mes_scope.scope(mono).mono),
+        (mes_mono_route, route_step_odr, mes_mono),
     )
     result = (rows[0]["SeqNo"], None) if rows else (None, None)
     _CLUSTER6_QC_CACHE[key] = (now, result)
