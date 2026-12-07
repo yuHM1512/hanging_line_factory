@@ -17,11 +17,13 @@ def fake_query(sql, params=None, **kw):
         return []
     if "tPlanMaster" in sql:
         return [dict(p) for p in PLANS]
+    if "COL_LENGTH" in sql:
+        return [{"L": None}]                       # chưa migration 026: khoá MSD = MONo
     # tRecentWork: MONo mẹ + MONo con (#352847-6 không có trong tPlanMaster -> bỏ)
-    return [{"MONo": "#352847", "ShtDate": date(2026, 8, 10)},
-            {"MONo": "#352847", "ShtDate": date(2026, 8, 11)},
-            {"MONo": "#352847-6", "ShtDate": date(2026, 8, 10)},
-            {"MONo": "#382621", "ShtDate": date(2026, 8, 10)}]
+    return [{"MesKey": "#352847", "ShtDate": date(2026, 8, 10)},
+            {"MesKey": "#352847", "ShtDate": date(2026, 8, 11)},
+            {"MesKey": "#352847-6", "ShtDate": date(2026, 8, 10)},
+            {"MesKey": "#382621", "ShtDate": date(2026, 8, 10)}]
 
 
 def fake_kcs(mono, d_from, d_to, qc_filter):

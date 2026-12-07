@@ -573,30 +573,30 @@ def api_plan_candidate_daily_output(mono: str):
     sc = mes_scope.scope(mono)
     win_sql, win_params = sc.qty_clause()
     qc_filter = db.query(
-        """SELECT TOP 1 rw.SeqNo, st.StNo
-           FROM {MES_DB}.dbo.tRecentWork rw
-           JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
-           WHERE st.StRole = 13 AND rw.MONo = ?
+        f"""SELECT TOP 1 rw.SeqNo, st.StNo
+           FROM {{MES_DB}}.dbo.tRecentWork rw
+           JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
+           WHERE st.StRole = 13 AND {sc.mo()} = ?
            ORDER BY rw.SeqNo DESC, st.StNo DESC""",
-        (sc.mono,),
+        (sc.key,),
     )
     if not qc_filter:
         return {"mono": mono, "rows": [], "total": 0}
     qc_seq, qc_stno = qc_filter[0]["SeqNo"], qc_filter[0]["StNo"]
     rows = db.query(
-        """
+        f"""
         SELECT
             CONVERT(varchar(10), rw.ShtDate, 120) AS ShtDate,
             SUM(rw.Qty) AS Qty
-        FROM {MES_DB}.dbo.tRecentWork rw
-        INNER JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
-        WHERE rw.MONo = ? AND rw.SeqNo = ? AND st.StNo = ?
+        FROM {{MES_DB}}.dbo.tRecentWork rw
+        INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
+        WHERE {sc.mo()} = ? AND rw.SeqNo = ? AND st.StNo = ?
           AND rw.QcOdr = 0
-          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate{win_sql}
+          AND CAST(rw.BeginTime AS DATE) = rw.ShtDate{{win_sql}}
         GROUP BY rw.ShtDate
         ORDER BY rw.ShtDate
         """.replace("{win_sql}", win_sql),
-        (sc.mono, qc_seq, qc_stno, *win_params),
+        (sc.key, qc_seq, qc_stno, *win_params),
     )
     # Ngày giao nhau (tách nhu cầu mẹ): chia sản lượng ngày giữa kế hoạch mới/cũ.
     for r in rows:
@@ -1304,19 +1304,20 @@ def api_plan_mes_daily(guid: str, dates: str = Query("", max_length=1000)):
     if qc_seq is None:
         return {"days": {}}
     st_sql, st_params = tv._station_clause(qc_stno)
+    sc = mes_scope.scope(mono)
     marks = ",".join("?" * len(wanted))
     data = db.query(
         f"""
         SELECT CONVERT(varchar(10), rw.ShtDate, 120) AS D, ISNULL(SUM(rw.Qty), 0) AS Q
         FROM {{MES_DB}}.dbo.tRecentWork rw
         INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
-        WHERE rw.MONo = ? AND rw.SeqNo = ?{st_sql}
+        WHERE {sc.mo()} = ? AND rw.SeqNo = ?{st_sql}
           AND rw.QcOdr = 0
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
           AND rw.ShtDate IN ({marks})
         GROUP BY rw.ShtDate
         """,
-        [mes_scope.scope(mono).mono, qc_seq, *st_params, *wanted],
+        [sc.key, qc_seq, *st_params, *wanted],
     )
     return {"days": {r["D"]: int(r["Q"] or 0) for r in data}}
 
@@ -1463,7 +1464,8 @@ def _upsert_output_sync_log(entries: list[tuple[str, str, int]]) -> None:
 
 
 def _query_mes_output(monos: list[str], *, since_date: str | None = None) -> list[dict]:
-    """Query MES output grouped by MONo + date. Optional date filter for incremental."""
+    """Query MES output grouped by khoá MSD + date (cột ``MONo`` = MOM_guid khi đã có
+    migration 026, ngược lại MONo MSD). Optional date filter for incremental."""
     # Tách list MONo bằng XML thay vì STRING_SPLIT — STRING_SPLIT cần SQL 2016+
     # và compatibility level >= 130 (máy XN1 không đáp ứng → lỗi 208).
     mono_csv = ",".join(
@@ -1475,9 +1477,10 @@ def _query_mes_output(monos: list[str], *, since_date: str | None = None) -> lis
     if since_date:
         date_filter = "AND rw.ShtDate >= ?"
         params = (mono_csv, since_date)
+    rw_key, rw0_key = mes_scope.scan_key_col("rw"), mes_scope.scan_key_col("rw0")
     return db.query(
         f"""
-        SELECT rw.MONo,
+        SELECT m.MONo,
                CONVERT(VARCHAR(10), rw.ShtDate, 120) AS work_date,
                COALESCE(SUM(rw.Qty), 0) AS Qty
         FROM (
@@ -1489,17 +1492,17 @@ def _query_mes_output(monos: list[str], *, since_date: str | None = None) -> lis
             SELECT TOP 1 rw0.SeqNo, st0.StNo
             FROM {{MES_DB}}.dbo.tRecentWork rw0
             JOIN {{MES_DB}}.dbo.tStation st0 ON rw0.Station_guid = st0.guid
-            WHERE st0.StRole = 13 AND rw0.MONo = m.MONo
+            WHERE st0.StRole = 13 AND {rw0_key} = m.MONo
             ORDER BY rw0.SeqNo DESC, st0.StNo DESC
         ) lq
         JOIN {{MES_DB}}.dbo.tRecentWork rw
-          ON rw.MONo = m.MONo AND rw.SeqNo = lq.SeqNo
+          ON {rw_key} = m.MONo AND rw.SeqNo = lq.SeqNo
         JOIN {{MES_DB}}.dbo.tStation st
           ON rw.Station_guid = st.guid AND st.StNo = lq.StNo
         WHERE CAST(rw.BeginTime AS DATE) = rw.ShtDate
           AND rw.QcOdr = 0
           {date_filter}
-        GROUP BY rw.MONo, CONVERT(VARCHAR(10), rw.ShtDate, 120)
+        GROUP BY m.MONo, CONVERT(VARCHAR(10), rw.ShtDate, 120)
         """,
         params,
     )
@@ -1524,11 +1527,14 @@ def _mes_output_by_plan(since_date: str | None = None) -> dict[tuple[str, str], 
     if not windows:
         return {}
     overlaps = mes_scope.overlap_index()
-    mes_rows = _query_mes_output(sorted({w["MesMONo"] for w in windows}), since_date=since_date)
+    keys = sorted({k for w in windows if (k := w.get("MesKey", w.get("MesMONo")))})
+    if not keys:
+        return {}
+    mes_rows = _query_mes_output(keys, since_date=since_date)
     out: dict[tuple[str, str], int] = {}
     for r in mes_rows:
         work_date = str(r["work_date"])
-        for owner, qty in mes_scope.split_qty(windows, overlaps, str(r["MONo"]).strip(),
+        for owner, qty in mes_scope.split_qty(windows, overlaps, mes_scope.norm_key(r["MONo"]),
                                               date.fromisoformat(work_date), int(r["Qty"])):
             key = (owner, work_date)
             out[key] = out.get(key, 0) + qty
@@ -1738,8 +1744,11 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
             root_mono = str(plan.get("MONo") or "").strip()
             if not root_mono:
                 continue
-            # Kế hoạch tách: đọc MONo MSD gốc, chỉ lấy ngày thuộc kế hoạch này.
-            mes_mono = str(plan.get("MesMONo") or root_mono).strip()
+            # Kế hoạch tách: đọc MO MSD gốc, chỉ lấy ngày thuộc kế hoạch này.
+            sc = mes_scope.scope(root_mono)
+            # View lấy MONo = tên HIỆN TẠI trong tMOM theo MOM_guid -> lọc theo tên hiện tại của guid.
+            mo_sql = ("w.MONo IN (SELECT mm.MONo FROM {MES_DB}.dbo.tMOM mm WHERE mm.guid = ?)"
+                      if sc.mom_guid else "w.MONo = ?")
 
             rows = db.query(
                 """
@@ -1768,7 +1777,7 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
                 FROM {MES_DB}.dbo.vHangerRecentWorkSum
                 w
                 JOIN RouteSeq rs ON rs.SeqNo = w.SeqNo
-                WHERE w.MONo = ?
+                WHERE <MO>
                   AND w.ShtDate BETWEEN ? AND ?
                   AND EXISTS (
                       SELECT 1
@@ -1780,8 +1789,8 @@ def _refresh_plan_employee_assignments(plan_master_guid: str | None = None) -> d
                   AND UPPER(LTRIM(RTRIM(w.EmpID))) <> 'TEST'
                   AND w.EmpName IS NOT NULL AND LTRIM(RTRIM(w.EmpName)) <> ''
                 GROUP BY w.MONo, w.WorkLine, w.StNo, rs.Odr, rs.SeqNo, rs.SeqName, w.EmpID, w.EmpName
-                """,
-                (mes_scope.route_of(mes_mono)[1], mes_mono, plan["DataFrom"], plan["DataTo"]),
+                """.replace("<MO>", mo_sql),
+                (mes_scope.route_for(sc), sc.key, plan["DataFrom"], plan["DataTo"]),
             )
 
             cur.execute(

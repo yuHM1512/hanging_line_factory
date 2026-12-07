@@ -48,28 +48,27 @@ def _defect_total_kcs(plan_guid: str, sht_date: date) -> int:
     sc = mes_scope.scope(mono_rows[0]["MONo"])
     if not sc.covers(sht_date):
         return 0
-    mono = sc.mono
     qc_filter = db.query(
-        """SELECT TOP 1 rw.SeqNo, st.StNo
-           FROM {MES_DB}.dbo.tRecentWork rw
-           JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
-           WHERE st.StRole = 13 AND rw.MONo = ?
+        f"""SELECT TOP 1 rw.SeqNo, st.StNo
+           FROM {{MES_DB}}.dbo.tRecentWork rw
+           JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
+           WHERE st.StRole = 13 AND {sc.mo()} = ?
            ORDER BY rw.SeqNo DESC, st.StNo DESC""",
-        (mono,),
+        (sc.key,),
     )
     if not qc_filter:
         return 0
     qc_seq, qc_stno = qc_filter[0]["SeqNo"], qc_filter[0]["StNo"]
     rows = db.query(
-        """
+        f"""
         SELECT ISNULL(SUM(rw.DefectiveQty), 0) AS Q
-        FROM {MES_DB}.dbo.tRecentWork rw
-        INNER JOIN {MES_DB}.dbo.tStation st ON rw.Station_guid = st.guid
+        FROM {{MES_DB}}.dbo.tRecentWork rw
+        INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
         WHERE rw.SeqNo = ? AND st.StNo = ?
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
-          AND rw.MONo = ? AND rw.ShtDate = ?
+          AND {sc.mo()} = ? AND rw.ShtDate = ?
         """,
-        (qc_seq, qc_stno, mono, sht_date),
+        (qc_seq, qc_stno, sc.key, sht_date),
     )
     return int(rows[0]["Q"]) if rows else 0
 

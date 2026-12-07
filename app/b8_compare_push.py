@@ -55,14 +55,14 @@ def _isoutput_qty(mono: str, the_date: date) -> int:
     if not sc.qty_covers(the_date):
         return 0
     rows = db.query(
-        """
+        f"""
         SELECT COUNT(DISTINCT rw.ProInfo_guid) AS Qty
-        FROM {MES_DB}.dbo.tRecentWork rw
-        WHERE rw.MONo = ? AND rw.ShtDate = ?
+        FROM {{MES_DB}}.dbo.tRecentWork rw
+        WHERE {sc.mo()} = ? AND rw.ShtDate = ?
           AND rw.IsOutput = 1 AND rw.ProInfo_guid IS NOT NULL
           AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
         """,
-        (sc.mono, the_date),
+        (sc.key, the_date),
     )
     # Ngày giao nhau (tách nhu cầu mẹ): chia như sản lượng TV-1.
     return sc.alloc(the_date, int(rows[0]["Qty"] or 0) if rows else 0)
@@ -83,10 +83,11 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
     windows = mes_scope.plan_windows()
     overlaps = mes_scope.overlap_index()
 
+    key_col = mes_scope.scan_key_col("rw")
     active = db.query(
-        """
-        SELECT DISTINCT rw.MONo, rw.ShtDate
-        FROM {MES_DB}.dbo.tRecentWork rw
+        f"""
+        SELECT DISTINCT {key_col} AS MesKey, rw.ShtDate
+        FROM {{MES_DB}}.dbo.tRecentWork rw
         WHERE rw.ShtDate BETWEEN ? AND ?
         """,
         (date_from, date_to),
@@ -97,7 +98,7 @@ def collect_rows(date_from: date, date_to: date) -> list[dict]:
         if isinstance(d, datetime):
             d = d.date()
         # Ngày giao nhau: cả kế hoạch mới lẫn cũ đều có dòng (sản lượng chia trong _output_kcs).
-        for mono, _qty in mes_scope.split_qty(windows, overlaps, str(r["MONo"] or "").strip(), d, 0):
+        for mono, _qty in mes_scope.split_qty(windows, overlaps, mes_scope.norm_key(r["MesKey"]), d, 0):
             if mono in plan_map:
                 pairs.setdefault(mono, []).append(d)
 

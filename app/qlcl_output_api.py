@@ -41,13 +41,13 @@ def slot_output(mono: str, the_date: date, qc_filter: tuple) -> list[dict]:
             SELECT rw.BeginTime, SUM(rw.Qty) AS Qty
             FROM {{MES_DB}}.dbo.tRecentWork rw
             INNER JOIN {{MES_DB}}.dbo.tStation st ON rw.Station_guid = st.guid
-            WHERE rw.MONo = ? AND rw.SeqNo = ?{st_sql}
+            WHERE {sc.mo()} = ? AND rw.SeqNo = ?{st_sql}
               AND rw.QcOdr = 0
               AND CAST(rw.BeginTime AS DATE) = rw.ShtDate
               AND rw.ShtDate = ?
             GROUP BY rw.BeginTime
             """,
-            [sc.mono, qc_seq, *st_params, the_date],
+            [sc.key, qc_seq, *st_params, the_date],
         )
         for r in rows:
             slot = tv._slot_from_time(r["BeginTime"])
