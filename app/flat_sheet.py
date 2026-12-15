@@ -465,8 +465,14 @@ def dashboard_api(demand: str, day: str = ""):
     first = date.fromisoformat(p['first'])
     level = _ndsx_level(p['category'], 29520 / (p['workers'] * p['dmkt'])) if p['workers'] and p['dmkt'] else 0
     curve = db.query("SELECT DayN,Ratio FROM app.tProductionCurve WHERE Category=? AND NDSXLevel=? ORDER BY DayN", (p['category'], level))
+    # Mục tiêu tự gán (Hiệu chỉnh lộ trình) thay curve ngay tại gốc: mọi số suy ra từ mục tiêu
+    # (KH 5 mốc, nhịp độ, mục tiêu TV-2, ngày kết thúc KH) đều ăn theo số đã gán.
+    overrides = db.query("SELECT DayN,TargetQty FROM app.tFlatTargetOverride WHERE NhuCauMe=? ORDER BY DayN", (p['demand'],))
     def target(dt, workers):
         n = _workday_index(first, dt, holidays)
+        assigned = [r for r in overrides if r['DayN'] <= n]
+        if assigned:
+            return int(assigned[-1]['TargetQty'])
         matches = [r for r in curve if r['DayN'] <= n]
         return round(p['dmkt'] * workers * float(matches[-1]['Ratio'])) if matches and workers else None
     aim = target(date.fromisoformat(selected), direct)

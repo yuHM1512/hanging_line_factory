@@ -105,16 +105,9 @@ def dashboard(screen, mono, the_date):
     qty, cumulative, target = d['daily'][5], d['cumulative'][5], d['target']
     slot = next((i+1 for i,s in enumerate(d['slots']) if s['label']==d['cutoff']), 0)
     if screen == 1:
-        from .tv import _forecast_end_date, _historical_overtime_percent, _allocate_historical_output, _workday_index
+        from .tv import _forecast_end_date, _historical_overtime_percent, _allocate_historical_output
         from .admin import get_holidays
         sel_date = date.fromisoformat(d['selected'])
-        first = date.fromisoformat(p['first'])
-        holidays = get_holidays()
-        day_n = _workday_index(first, sel_date, holidays) if sel_date >= first else 0
-        override_val = _flat_target_override(p['demand'], day_n)
-        if override_val is not None:
-            target = override_val
-            header['DailyAim'] = target
         if sel_date < date.today():
             ot_pct = _historical_overtime_percent(p['demand'], sel_date)
             if ot_pct is not None:

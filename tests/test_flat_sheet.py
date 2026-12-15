@@ -66,3 +66,46 @@ class FlatDashboardMissingFirstDayTests(unittest.TestCase):
         self.assertEqual(d["daily"][5], 90)
         self.assertTrue(any("Ngày rải chuyền" in w for w in d["warnings"]))
         self.assertIsNone(plan["first"])  # không sửa snapshot gốc
+
+
+class FlatTargetOverrideTests(unittest.TestCase):
+    """Mục tiêu tự gán phải thay curve ở mọi số của TV-1/TV-2, không chỉ ô SL ngày."""
+
+    def dashboards(self, overrides, day="2026-12-15"):
+        from datetime import date
+        from unittest.mock import patch
+        from app import flat_sheet, flat_tv
+        report = {"day": day, "team": "XN2-L2", "child": "PL-1", "slot": 2, "source_row": 2,
+                  "direct": 80, "indirect": 0, "quantities": [512] * 6, "action": "", "quality": None}
+        plan = dict(demand="PL-1", style="338628", team="XN2-L2", quantity=1904, dmkt=10,
+                    category="Mới", workers=80, first="2026-12-14", customer="DECATHLON", pos=[],
+                    names=[f"Trạm {i}" for i in range(1, 7)], reports=[report])
+        state = dict(plans=[plan], warnings=[], synced_at=None, sync_error=None)
+
+        def query(sql, params=()):
+            if "tProductionCurve" in sql:
+                return [{"DayN": 1, "Ratio": 0.376}]  # 10 x 80 x 0.376 = 301
+            if "tFlatTargetOverride" in sql:
+                return overrides
+            return []
+
+        with patch.object(flat_sheet, "snapshot", return_value=state), \
+             patch.object(flat_sheet.db, "query", side_effect=query), \
+             patch("app.admin.get_holidays", return_value=set()), \
+             patch.object(flat_sheet.flat_quality, "summarize", return_value={"status": "empty"}):
+            return [flat_tv.dashboard(i, "flat:PL-1", date.fromisoformat(day)) for i in (1, 2)]
+
+    def test_assigned_target_drives_slots_takt_tv2_and_end_day(self):
+        tv1, tv2 = self.dashboards([{"DayN": 2, "TargetQty": 740}])
+        self.assertEqual(tv1["stats"]["DayQty"]["KH"], 740)
+        self.assertEqual(tv1["header"]["DailyAim"], 740)
+        self.assertEqual([h["kh"] for h in tv1["hours"]], [167, 180, 181, 167, 45])
+        self.assertEqual(tv1["stats"]["Takt"]["KH"], 39.9)
+        self.assertEqual(tv1["stats"]["EndDay"]["Target"], "17-12")  # 301 + 740 x 3 >= 1904
+        self.assertEqual(tv2["target_full_day"], 740)
+        self.assertEqual(tv2["target"], 528)
+
+    def test_curve_is_used_before_the_assigned_day(self):
+        tv1, _ = self.dashboards([{"DayN": 3, "TargetQty": 740}])
+        self.assertEqual(tv1["stats"]["DayQty"]["KH"], 301)
+        self.assertEqual(sum(h["kh"] for h in tv1["hours"]), 301)
