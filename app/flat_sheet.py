@@ -126,7 +126,10 @@ def parse_sources(planning, factory, data):
         raise ValueError("Cột I/L tab xí nghiệp không đúng EHD/nhu cầu mẹ")
     team_col = next((j for j,h in enumerate(factory_headers) if h == 'quydoi'), None)
     # Nhu cầu con: C = mã nhu cầu, E = ngày lên chuyền, L = nhu cầu mẹ.
-    has_children = factory_headers[2].startswith('mahangpo') and factory_headers[4].startswith('ngaylenchuyen')
+    # Tiêu đề C khác nhau giữa xí nghiệp: "Mã hàng-PO (Điều độ)" (XN2), "Nhu cầu (Bình)" (XN3).
+    child_header = factory_headers[2]
+    has_children = (child_header.startswith(('mahangpo', 'nhucau')) and child_header != 'nhucaubatdau'
+                    and factory_headers[4].startswith('ngaylenchuyen'))
     if not has_children:
         warnings.append("Cột C/E tab xí nghiệp không đúng nhu cầu con/ngày lên chuyền; TV chỉ hiện nhu cầu mẹ")
     settings = []

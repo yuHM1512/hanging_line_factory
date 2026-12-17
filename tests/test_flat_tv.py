@@ -58,20 +58,30 @@ class LatestDemandTests(unittest.TestCase):
         from app import flat_sheet
         planning = [['Nhu cầu bắt đầu','Mã hàng','Loại chuyền','Tổ','Sản lượng KH','ĐMKT','Phân loại ĐH','LĐ biên chế','Ngày rải chuyền','Khách hàng'],
             ['006','338628','Chuyền bệt','XN2-L2','9936','10','Mới','80','15/12/2026','DECATHLON']]
-        head = ['']*31
-        head[2], head[4], head[8], head[11] = 'Mã hàng-PO (Điều độ)', 'Ngày lên chuyền (Điều độ)', 'Thông tin EHD', 'Nhu cầu bắt đầu'
-        head[25:31] = [f'{i} (KTDM)' for i in range(1,7)]
+        def header(child, start):
+            head = ['']*31
+            head[2], head[4], head[8], head[11] = child, start, 'Thông tin EHD', 'Nhu cầu bắt đầu'
+            head[25:31] = [f'{i} (KTDM)' for i in range(1,7)]
+            return head
         def row(child, day):
             r = ['']*31
             r[2], r[4], r[8], r[11] = child, day, 'PO1 - 48: 7-Jan-27', '006'
             return r
         data = ['']*74
         data[12], data[73] = 'KCS KIỂM ĐẠT (6)', 'Nhu cầu mẹ'
-        with patch.object(flat_sheet, 'unit', return_value='XN2'):
-            result = flat_sheet.parse_sources(planning, [head, row('006','15/12/2026'), row('007','17/12/2026'), row('008','chưa có')], [data])
-        self.assertEqual(result['plans'][0]['children'], [dict(demand='006',date='2026-12-15'), dict(demand='007',date='2026-12-17')])
-        self.assertEqual(len(result['plans'][0]['pos']), 3)
-        self.assertTrue(any(w.startswith('008') for w in result['warnings']))
+        def parse(head):
+            with patch.object(flat_sheet, 'unit', return_value='XN2'):
+                return flat_sheet.parse_sources(planning, [head, row('006','15/12/2026'), row('007','17/12/2026'), row('008','chưa có')], [data])
+        # XN2 và XN3 đặt tiêu đề cột C/E khác nhau.
+        for head in (header('Mã hàng-PO (Điều độ)','Ngày lên chuyền (Điều độ)'), header('Nhu cầu (Bình)','Ngày lên chuyền (Bình)')):
+            with self.subTest(head[2]):
+                result = parse(head)
+                self.assertEqual(result['plans'][0]['children'], [dict(demand='006',date='2026-12-15'), dict(demand='007',date='2026-12-17')])
+                self.assertEqual(len(result['plans'][0]['pos']), 3)
+                self.assertTrue(any(w.startswith('008') for w in result['warnings']))
+        wrong = parse(header('Nhu cầu bắt đầu','Ngày lên chuyền'))
+        self.assertEqual(wrong['plans'][0]['children'], [])
+        self.assertEqual(len(wrong['plans'][0]['pos']), 3)
 
 
 class EndForecastTests(unittest.TestCase):
