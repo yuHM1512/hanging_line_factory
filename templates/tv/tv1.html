@@ -293,7 +293,7 @@
 
 <script src="/static/js/tv-source.js"></script>
 <script src="/static/js/tv-actions.js"></script>
-<script src="/static/js/tv-tooltips.js"></script>
+<script src="/static/js/tv-tooltips.js?v=20261217"></script>
 <script>
 const INIT_MONO = {{ init_mono | tojson }};
 const INIT_DATE = {{ init_date | tojson }};
@@ -440,6 +440,7 @@ function render(d) {
 
   // Stats
   const s = d.stats;
+  window.TV1_STATS = s; // ghi chú phép tính (tv-tooltips.js)
   const dpass = s.DayQty.Pct >= 100;
   document.getElementById('st-day-pct').textContent = s.DayQty.Pct + '%';
   document.getElementById('st-day-pct').className = 's-pct ' + passFailText(dpass);

@@ -56,6 +56,45 @@ def pct(actual, target):
     return round(actual / target * 100, 1) if actual is not None and target else None
 
 
+def _latest_demand(p: dict, day: str) -> tuple[str, Optional[str]]:
+    """Nhu cầu con đã tới ngày lên chuyền, gần `day` nhất (trùng ngày → dòng dưới trong Sheet).
+
+    Cùng quy tắc với chuyền treo: con có ngày ở tương lai chưa hiện. Chưa có con → nhu cầu mẹ.
+    """
+    latest = None
+    for child in p.get('children', []):
+        if child['demand'] != p['demand'] and child['date'] <= day and (latest is None or child['date'] >= latest['date']):
+            latest = child
+    return (latest['demand'], latest['date']) if latest else (p['demand'], None)
+
+
+def _end_forecast(d: dict, slot: int, today: date, holidays: set) -> tuple[Optional[date], dict]:
+    """Ngày kết thúc dự kiến + các số trong phép tính (để TV-1 hiện ở ghi chú).
+
+    Ngày đang chạy (chưa có mốc Sau 16H30) không được dùng sản lượng dở dang làm năng suất ngày:
+    chốt theo hết ngày trước (SL ngày gần nhất, lũy kế đến ngày đó), đếm ngày làm việc từ hôm nay.
+    Ngày đã xong: dùng SL chính ngày đó, đếm từ ngày kế tiếp.
+    """
+    from .tv import _forecast_end_date
+    p, selected = d['plan'], date.fromisoformat(d['selected'])
+    running = selected >= today and slot < 5
+    base = selected - timedelta(days=1) if running else selected
+    past = [r for r in d['schedule'] if r['day'] <= base.isoformat() and (r['actual'] or 0) > 0]
+    rate = past[-1]['actual'] if past else 0
+    done = d['cumulative'][5] - ((d['daily'][5] or 0) if running else 0)
+    remain = max(p['quantity'] - done, 0)
+    if d['cumulative'][5] >= p['quantity']:
+        end = selected
+    else:
+        end = _forecast_end_date(date.fromisoformat(p['first']), p['quantity'], rate, done, base, holidays)
+    target_row = next((r for r in d['schedule'] if r['day'] == d['end_target']), None)
+    return end, dict(Quantity=p['quantity'], Done=done, Remain=remain, DayOutput=rate,
+        RefDate=past[-1]['day'] if past else None, FromDate=(base+timedelta(days=1)).isoformat(),
+        Days=math.ceil(remain/rate) if rate else None, Finished=d['cumulative'][5] >= p['quantity'],
+        TargetFrom=d['schedule'][0]['day'] if d['schedule'] else None,
+        TargetCum=target_row['cum_target'] if target_row else None)
+
+
 def _tv3_sheet(out, q, qty):
     """TV-3 layout cũ (Sheet '3. Tx'): bảng lỗi mốc gần nhất, Top 3 lũy kế ngày, kiểm lại 2H/lũy kế."""
     counts = inspection(qty, q.get('defects_day') if q['status'] == 'ok' else None)
@@ -93,8 +132,9 @@ def dashboard(screen, mono, the_date):
     d = flat_sheet.dashboard_api(mono[len(PREFIX):], the_date.isoformat())
     p, q = d['plan'], d['qc']
     line = re.search(r'L\s*(\d+)', p['team'], re.I)
+    latest_demand, latest_from = _latest_demand(p, d['requested'])
     header = dict(To=line.group(1) if line else p['team'], MaDonKH=p['demand'],
-        LatestDemand=p['demand'],
+        LatestDemand=latest_demand, LatestDemandFrom=latest_from,
         MONo=mono, StyleNo=p['style'], Customer=p['customer'], FirstHangDate=p['first'],
         Workers=d['workers'], WIP=d['wip'], TPT=d['tpt'], PhanLoaiDH=p['category'],
         LoaiHang=p['category'], DailyAim=d['target'], ReportDate=d['selected'])
@@ -105,7 +145,7 @@ def dashboard(screen, mono, the_date):
     qty, cumulative, target = d['daily'][5], d['cumulative'][5], d['target']
     slot = next((i+1 for i,s in enumerate(d['slots']) if s['label']==d['cutoff']), 0)
     if screen == 1:
-        from .tv import _forecast_end_date, _historical_overtime_percent, _allocate_historical_output
+        from .tv import _historical_overtime_percent, _allocate_historical_output
         from .admin import get_holidays
         sel_date = date.fromisoformat(d['selected'])
         if sel_date < date.today():
@@ -118,17 +158,19 @@ def dashboard(screen, mono, the_date):
                          target=s['target'])
                     for i, s in enumerate(d['slots'])
                 ]
-        end_actual = _forecast_end_date(date.fromisoformat(p['first']),p['quantity'],qty or 0,cumulative,sel_date,get_holidays())
+        end_actual, end_calc = _end_forecast(d, slot, date.today(), get_holidays())
         end_target = date.fromisoformat(d['end_target']) if d['end_target'] else None
         out.update(hero=dict(SLKH=p['quantity'], TH=cumulative,
             Remain=max(0,p['quantity']-cumulative), Pct=pct(cumulative,p['quantity'])),
             stats=dict(DayQty=dict(KH=target,TH=qty,Pct=pct(qty,target)),
                 Takt=dict(KH=d['takt_target'],TT=d['takt'],Pct=pct(d['takt_target'],d['takt'])),
-                OWE=dict(Pct=d['owe'],Target=d['owe_target']),
-                DefectRate=dict(Pct=q['rate'],Threshold=5),
+                OWE=dict(Pct=d['owe'],Target=d['owe_target'],
+                    Calc=dict(Sam=d['sam'],Qty=qty,Minutes=d['minutes'],Workers=d['workers'])),
+                DefectRate=dict(Pct=q['rate'],Threshold=5,Calc=dict(Defects=q.get('defects'),Passed=qty)),
                 EndDay=dict(Target=date.fromisoformat(d['end_target']).strftime('%d-%m') if d['end_target'] else None,
                     Actual=end_actual.strftime('%d-%m') if end_actual else None,
-                    DiffDays=(end_actual-end_target).days if end_actual and end_target else None)),
+                    DiffDays=(end_actual-end_target).days if end_actual and end_target else None,
+                    Calc=end_calc)),
             hours=[dict(label=s['label'],kh=s['target'],th=s['actual']) for s in d['slots']],
             hdkp=[dict(Slot=i+1,RootCause='',CAPAction='; '.join(a['text'] for a in d['actions'] if a['slot']==s['label'])) for i,s in enumerate(d['slots'])],
             pos=[dict(PONo=x['po'],Qty=x['quantity'],ShipDate=x['date']) for x in p['pos']],

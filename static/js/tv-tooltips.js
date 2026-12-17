@@ -9,6 +9,7 @@
     <div class="tv-tt-formula"></div>
     <div class="tv-tt-example"></div>
     <div class="tv-tt-note"></div>`;
+  tooltip.querySelector('.tv-tt-formula').style.whiteSpace = 'pre-line';
   document.body.appendChild(tooltip);
 
   const text = (el, selector) => {
@@ -23,6 +24,8 @@
   const fmt = (value) => Number.isFinite(value) ? value.toLocaleString('vi-VN') : '—';
   const ratio = (actual, target) => Number.isFinite(actual) && Number.isFinite(target) && target
     ? `${(actual / target * 100).toFixed(1)}%` : '—';
+
+  const dm = (iso) => iso ? iso.slice(5).split('-').reverse().join('-') : '—';
 
   function markTargets(root) {
     const selectors = [
@@ -69,22 +72,43 @@
       const current = text(el, '.s-pct');
       data.title = label || 'Chỉ số sản xuất';
       if (label.includes('Ngày kết thúc')) {
-        const dates = [...el.querySelectorAll('.edv')].map(x => text(x));
-        data.desc = 'So sánh ngày hoàn thành theo kế hoạch ban đầu với ngày dự kiến theo tình hình sản xuất hiện tại.';
-        data.formula = `KH = ngày kết thúc ban đầu do Điều độ nhập (${dates[0] || '—'}); TT = ngày dự báo tính lại theo năng suất thực tế hiện tại (${dates[1] || '—'}).`;
-        data.example = `KH: ${dates[0] || '—'} · TT: ${dates[1] || '—'} · ${text(el, '.pct-chip') || 'chưa có kết luận'}.`;
-        data.note = 'KH là mốc kế hoạch gốc; TT thay đổi theo sản lượng thực tế, năng suất và lịch làm việc còn lại.';
-      } else if (label.includes('SL Ngày')) {
+        const target = text(el, '#st-end-mt') || '—';
+        const actual = text(el, '#st-end-tt') || '—';
+        const c = window.TV1_STATS?.EndDay?.Calc;
+        data.desc = 'So sánh ngày xong theo kế hoạch (KH) với ngày xong dự kiến (TT).';
+        data.example = `KH: ${target} · TT: ${actual} · ${text(el, '.pct-chip') || 'chưa có kết luận'}.`;
+        if (c) {
+          const kh = c.TargetCum == null ? `KH = ${target}`
+            : `KH = ngày cộng dồn mục tiêu đủ đơn: từ ${dm(c.TargetFrom)} đến ${target} = ${fmt(c.TargetCum)} ≥ ${fmt(c.Quantity)} SP`;
+          let tt = 'TT = — (chưa có sản lượng trọn ngày để dự báo)';
+          if (c.Finished) tt = 'TT: đã đủ số lượng đơn hàng';
+          else if (c.Days) tt = `Còn lại = ${fmt(c.Quantity)} − ${fmt(c.Done)} = ${fmt(c.Remain)} SP\n`
+            + `Số ngày = ${fmt(c.Remain)} / ${fmt(c.DayOutput)} = ${fmt(Math.round(c.Remain / c.DayOutput * 10) / 10)} → ${c.Days} ngày\n`
+            + `TT = ${c.Days} ngày làm việc, tính từ ${dm(c.FromDate)} = ${actual}`;
+          data.formula = `${tt}\n${kh}`;
+          data.note = c.RefDate && !c.Finished
+            ? `${fmt(c.DayOutput)} SP là sản lượng trọn ngày ${dm(c.RefDate)}. Không tính Chủ nhật và ngày lễ.`
+            : 'Không tính Chủ nhật và ngày lễ.';
+        } else {
+          data.formula = 'TT = ngày đang xem + (Còn lại / Sản lượng ngày liền trước) ngày làm việc\nKH = ngày rải chuyền + (Số lượng đơn / Mục tiêu ngày) ngày làm việc';
+          data.note = 'Không tính Chủ nhật và ngày lễ.';
+        }
+      } else if (/SL ngày/i.test(label)) {
         data.formula = `% đạt ngày = Thực hiện / Kế hoạch × 100% = ${fmt(values[1])} / ${fmt(values[0])} × 100% = ${current}`;
         data.example = `Kế hoạch ${fmt(values[0])} SP; thực hiện ${fmt(values[1])} SP; chênh lệch ${fmt(values[1] - values[0])} SP.`;
-      } else if (label.includes('Takt')) {
+      } else if (/Takt|Nhịp độ/i.test(label)) {
         data.formula = `Mức đạt nhịp = Nhịp kế hoạch / Nhịp thực tế × 100% = ${fmt(values[0])} / ${fmt(values[1])} × 100% = ${current}`;
         data.example = `Kế hoạch ${fmt(values[0])} giây/SP; thực tế ${fmt(values[1])} giây/SP.`;
       } else if (label.includes('OWE')) {
-        data.formula = 'OWE = (Thời gian chuẩn × Sản lượng) / (Thời gian làm việc × Lao động) × 100%.';
+        const c = window.TV1_STATS?.OWE?.Calc;
+        data.formula = 'OWE = (SAM × Sản lượng) / (Phút làm việc × Lao động) × 100%';
+        if (c && c.Sam && c.Qty != null && c.Minutes && c.Workers) data.formula += ` = (${fmt(c.Sam)} × ${fmt(c.Qty)}) / (${fmt(c.Minutes)} × ${fmt(c.Workers)}) × 100% = ${current}`;
         data.example = `Thực tế ${current}; mục tiêu ${text(el, '.ssv') || '—'}.`;
       } else if (label.includes('lỗi')) {
-        data.formula = `Tỷ lệ lỗi = Sản phẩm lỗi / Tổng sản phẩm đã kiểm × 100% = ${current}.`;
+        const c = window.TV1_STATS?.DefectRate?.Calc;
+        data.formula = c && c.Defects != null && c.Passed != null
+          ? `Tỷ lệ lỗi = Lỗi / (Đạt + Lỗi) × 100% = ${fmt(c.Defects)} / (${fmt(c.Passed)} + ${fmt(c.Defects)}) × 100% = ${current}`
+          : `Tỷ lệ lỗi = Sản phẩm lỗi / Tổng sản phẩm đã kiểm × 100% = ${current}.`;
         data.example = `Thực tế ${current}; ngưỡng cho phép ${text(el, '.ssv') || '—'}.`;
       } else {
         data.example = `Giá trị thực tế: ${current}.`;

@@ -116,7 +116,7 @@ def parse_sources(planning, factory, data):
             raise ValueError(f"Nhu cầu {demand}: thiếu mã hàng, SLKH, ĐMKT hoặc LĐ biên chế hợp lệ")
         plans[demand] = dict(demand=demand, style=style, team=team,
             quantity=quantity, dmkt=dmkt, category=category,
-            workers=workers, first=sheet_date(get("ngayraichuyen")), customer=get("khachhang"), pos=[], names=[], reports=[])
+            workers=workers, first=sheet_date(get("ngayraichuyen")), customer=get("khachhang"), pos=[], names=[], reports=[], children=[])
     # Numbered setting headers move between factories (XN2 Z:AE; XN3 X:AC).
     factory_headers = [key(v) for v in factory[0]]
     name_cols = [next((j for j,h in enumerate(factory_headers) if re.fullmatch(rf"{i}(?:ha|ktdm)",h)), None) for i in range(1,7)]
@@ -125,6 +125,10 @@ def parse_sources(planning, factory, data):
     if factory_headers[8] != 'thongtinehd' or factory_headers[11] != 'nhucaubatdau':
         raise ValueError("Cột I/L tab xí nghiệp không đúng EHD/nhu cầu mẹ")
     team_col = next((j for j,h in enumerate(factory_headers) if h == 'quydoi'), None)
+    # Nhu cầu con: C = mã nhu cầu, E = ngày lên chuyền, L = nhu cầu mẹ.
+    has_children = factory_headers[2].startswith('mahangpo') and factory_headers[4].startswith('ngaylenchuyen')
+    if not has_children:
+        warnings.append("Cột C/E tab xí nghiệp không đúng nhu cầu con/ngày lên chuyền; TV chỉ hiện nhu cầu mẹ")
     settings = []
     for raw in factory[1:]:
         row = raw + [""] * 31
@@ -133,6 +137,17 @@ def parse_sources(planning, factory, data):
         parent = str(row[11]).strip()
         if parent not in plans:
             continue
+        child = str(row[2]).strip()
+        if has_children and child:
+            # Chỉ để hiển thị "Nhu cầu mới nhất": ngày sai định dạng không được làm hỏng sync.
+            try:
+                start = sheet_date(row[4])
+            except ValueError:
+                start = None
+            if start:
+                plans[parent]["children"].append(dict(demand=child, date=start))
+            elif child != parent:
+                warnings.append(f"{child}: thiếu ngày lên chuyền hợp lệ; chưa hiện ở Nhu cầu mới nhất")
         for line in str(row[8]).splitlines():
             if not line.strip():
                 continue

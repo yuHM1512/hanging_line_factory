@@ -42,5 +42,69 @@ class SharedTVTests(unittest.TestCase):
         self.assertEqual(result['quality']['top3'],[])
 
 
+class LatestDemandTests(unittest.TestCase):
+    plan = dict(demand='006', children=[dict(demand='006', date='2026-12-15'),
+        dict(demand='008', date='2026-12-28'), dict(demand='007', date='2026-12-17')])
+
+    def test_child_shows_from_its_start_date(self):
+        self.assertEqual(flat_tv._latest_demand(self.plan, '2026-12-16'), ('006', None))
+        self.assertEqual(flat_tv._latest_demand(self.plan, '2026-12-17'), ('007', '2026-12-17'))
+        self.assertEqual(flat_tv._latest_demand(self.plan, '2026-12-28'), ('008', '2026-12-28'))
+
+    def test_snapshot_without_children_keeps_mother(self):
+        self.assertEqual(flat_tv._latest_demand(dict(demand='006'), '2026-12-17'), ('006', None))
+
+    def test_children_are_parsed_from_factory_tab(self):
+        from app import flat_sheet
+        planning = [['Nhu cầu bắt đầu','Mã hàng','Loại chuyền','Tổ','Sản lượng KH','ĐMKT','Phân loại ĐH','LĐ biên chế','Ngày rải chuyền','Khách hàng'],
+            ['006','338628','Chuyền bệt','XN2-L2','9936','10','Mới','80','15/12/2026','DECATHLON']]
+        head = ['']*31
+        head[2], head[4], head[8], head[11] = 'Mã hàng-PO (Điều độ)', 'Ngày lên chuyền (Điều độ)', 'Thông tin EHD', 'Nhu cầu bắt đầu'
+        head[25:31] = [f'{i} (KTDM)' for i in range(1,7)]
+        def row(child, day):
+            r = ['']*31
+            r[2], r[4], r[8], r[11] = child, day, 'PO1 - 48: 7-Jan-27', '006'
+            return r
+        data = ['']*74
+        data[12], data[73] = 'KCS KIỂM ĐẠT (6)', 'Nhu cầu mẹ'
+        with patch.object(flat_sheet, 'unit', return_value='XN2'):
+            result = flat_sheet.parse_sources(planning, [head, row('006','15/12/2026'), row('007','17/12/2026'), row('008','chưa có')], [data])
+        self.assertEqual(result['plans'][0]['children'], [dict(demand='006',date='2026-12-15'), dict(demand='007',date='2026-12-17')])
+        self.assertEqual(len(result['plans'][0]['pos']), 3)
+        self.assertTrue(any(w.startswith('008') for w in result['warnings']))
+
+
+class EndForecastTests(unittest.TestCase):
+    """Số thật tổ 2 (B): 15/12 = 750, 16/12 = 750, 17/12 mới có 167 ở mốc 09H30."""
+
+    def forecast(self, days, slot, today, quantity=9936):
+        total = sum(days.values())
+        selected = max(days)
+        d = dict(plan=dict(first=min(days), quantity=quantity), selected=selected, end_target='2026-12-30',
+            daily=[days[selected]]*6, cumulative=[total]*6,
+            schedule=[dict(day=k, actual=v, cum_target=0) for k, v in sorted(days.items())])
+        return flat_tv._end_forecast(d, slot, today, set())
+
+    def test_running_day_uses_previous_full_day(self):
+        days = {'2026-12-15': 750, '2026-12-16': 750, '2026-12-17': 167}
+        end, calc = self.forecast(days, 1, date(2026, 12, 17))
+        self.assertEqual(end, date(2026, 12, 30))
+        self.assertEqual((calc['Remain'], calc['DayOutput'], calc['Days']), (8436, 750, 12))
+        self.assertEqual((calc['RefDate'], calc['FromDate']), ('2026-12-16', '2026-12-17'))
+
+    def test_finished_day_uses_its_own_output(self):
+        days = {'2026-12-15': 750, '2026-12-16': 750}
+        for slot, today in ((5, date(2026, 12, 16)), (4, date(2026, 12, 17))):
+            end, calc = self.forecast(days, slot, today)
+            self.assertEqual(end, date(2026, 12, 30))
+            self.assertEqual(calc['RefDate'], '2026-12-16')
+
+    def test_first_running_day_has_no_forecast_and_done_order_ends_today(self):
+        self.assertIsNone(self.forecast({'2026-12-15': 167}, 1, date(2026, 12, 15))[0])
+        end, calc = self.forecast({'2026-12-15': 100, '2026-12-16': 50}, 1, date(2026, 12, 16), 150)
+        self.assertEqual(end, date(2026, 12, 16))
+        self.assertTrue(calc['Finished'])
+
+
 if __name__ == '__main__':
     unittest.main()
