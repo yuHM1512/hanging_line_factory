@@ -518,6 +518,8 @@ function render(d) {
 
   // EHD
   const ehdEl = document.getElementById('ehd-list');
+  if (ehdEl.dataset.ready) ehdStick = ehdAtBottom();  // lần đầu luôn bám cuối
+  ehdEl.dataset.ready = '1';
   if (d.pos.length === 0) {
     ehdEl.innerHTML = d.source === 'flat_line_sheet' ? '<div class="e-empty">Chưa có PO/EHD cho nhu cầu mẹ.<br>No PO/EHD yet.</div>' : '<div class="e-empty">Chưa có PO. Nhập trong Admin → Nhu cầu mẹ.<br>No PO yet · add in Admin.</div>';
   } else {
@@ -528,7 +530,18 @@ function render(d) {
       </div>`).join('');
   }
   document.getElementById('ehd-total').innerHTML = fmtNum(d.total_po_qty) + ' <small>PCS</small>';
+  if (ehdStick) ehdToBottom();
 }
+
+// EHD mặc định cuộn xuống cuối danh sách (PO mới nhất). Giữ ở cuối qua các lần refresh,
+// trừ khi người xem tự cuộn lên; cuộn về cuối thì lại bám cuối.
+let ehdStick = true;
+const ehdListEl = document.getElementById('ehd-list');
+function ehdToBottom() { ehdListEl.scrollTop = ehdListEl.scrollHeight; }
+function ehdAtBottom() { return ehdListEl.scrollHeight - ehdListEl.scrollTop - ehdListEl.clientHeight < 8; }
+ehdListEl.addEventListener('scroll', () => { ehdStick = ehdAtBottom(); }, { passive: true });
+// Khung đổi kích thước (font tải xong, TV trong gallery hiện ra từ trạng thái ẩn) -> cuộn lại.
+if (window.ResizeObserver) new ResizeObserver(() => { if (ehdStick) ehdToBottom(); }).observe(ehdListEl);
 
 const IS_TODAY = INIT_DATE === new Date().toISOString().slice(0, 10);
 const ACTIVE_REFRESH_MS = IS_TODAY ? 60_000 : REFRESH_MS;
