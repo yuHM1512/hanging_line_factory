@@ -25,7 +25,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.templating import Jinja2Templates
 
-from . import db, mes_scope
+from pydantic import BaseModel, Field
+
+from . import auth, db, mes_scope
 from .admin import compute_end_date, get_holidays, parse_mono
 
 # --------------- QLCL response cache (TTL-based) ---------------
@@ -1302,6 +1304,88 @@ def _forecast_end_date(
 # ============================================================
 # TV-1 endpoint
 # ============================================================
+def _owe_pct(sam: float, qty: int, minutes: float, workers: int) -> float:
+    """OWE (%) = SAM × SL đạt ÷ (phút làm việc × số CN) — cùng công thức với ước tính ở TV-1."""
+    if not (sam and qty and minutes and workers):
+        return 0.0
+    return round(float(sam) * qty / (minutes * workers) * 100, 1)
+
+
+def _plan_headcount_actual(plan_guid: Any, the_date: date) -> Optional[int]:
+    """LĐ thực tế đã nhập cho (kế hoạch, ngày); None nếu chưa nhập hoặc DB chưa migration 027."""
+    try:
+        rows = db.query(
+            "SELECT Headcount FROM app.tPlanDailyHeadcount WHERE PlanMaster_guid = ? AND ShtDate = ?",
+            (plan_guid, the_date),
+        )
+    except Exception:  # noqa: BLE001 — bảng chưa tạo thì giữ hành vi cũ
+        return None
+    return int(rows[0]["Headcount"]) if rows else None
+
+
+class HeadcountIn(BaseModel):
+    mono: str = Field(..., min_length=1, max_length=100)
+    date: date
+    headcount: Optional[int] = Field(None, ge=1, le=500)   # None = xoá, về LĐ định biên
+
+
+@router.put("/api/tv1/headcount")
+def api_tv1_headcount(body: HeadcountIn, request: Request):
+    """Lưu LĐ thực tế (CN trực tiếp + gián tiếp) của kế hoạch đang mở trên TV-1 cho 1 ngày.
+
+    TV không đăng nhập; nếu trình duyệt có cookie đăng nhập thì ghi tên người sửa.
+    Ghi thành công -> middleware xoá cache response TV, lần tải sau OWE tính theo số mới.
+    """
+    from .flat_tv import PREFIX
+    if body.mono.startswith(PREFIX):
+        raise HTTPException(400, "Chuyền bệt lấy lao động từ báo cáo 2H, không nhập ở đây")
+    plan = _resolve_plan_full(body.mono)
+    guid = plan["PlanMaster_guid"]
+    if body.headcount is None:
+        db.query("DELETE FROM app.tPlanDailyHeadcount WHERE PlanMaster_guid = ? AND ShtDate = ?",
+                 (guid, body.date))
+    else:
+        user = auth.get_session_user(request)
+        by = (user or {}).get("UserID") or "tv"
+        db.query(
+            "UPDATE app.tPlanDailyHeadcount SET Headcount = ?, MONo = ?, UpdatedAt = SYSDATETIME(), "
+            "UpdatedBy = ? WHERE PlanMaster_guid = ? AND ShtDate = ?; "
+            "IF @@ROWCOUNT = 0 INSERT INTO app.tPlanDailyHeadcount "
+            "(PlanMaster_guid, ShtDate, MONo, Headcount, UpdatedBy) VALUES (?, ?, ?, ?, ?);",
+            (body.headcount, body.mono, by, guid, body.date,
+             guid, body.date, body.mono, body.headcount, by),
+        )
+    return {"ok": True, "mono": body.mono, "date": body.date.isoformat(), "headcount": body.headcount}
+
+
+class HourlyActionIn(BaseModel):
+    mono: str = Field(..., min_length=1, max_length=100)
+    date: date
+    slot: int = Field(..., ge=1, le=5)
+    root_cause: str = Field("", max_length=500)
+    cap_action: str = Field("", max_length=500)
+
+
+@router.put("/api/tv1/hourly-action")
+def api_tv1_hourly_action(body: HourlyActionIn, request: Request):
+    """Nguyên nhân / HĐKP của 1 mốc giờ, nhập từ nút trên TV-1 (cùng bảng với trang /entry).
+
+    Cả hai ô trống = xoá mốc đó. Ghi thành công -> middleware xoá cache, TV-1 hiện ngay.
+    """
+    from .entry import save_hourly_actions
+    from .flat_tv import PREFIX
+    if body.mono.startswith(PREFIX):
+        raise HTTPException(400, "Chuyền bệt lấy HĐKP từ báo cáo 2H, không nhập ở đây")
+    plan = _resolve_plan_full(body.mono)
+    user = auth.get_session_user(request)
+    save_hourly_actions(
+        plan["PlanMaster_guid"], plan["LineNoOut"], body.date,
+        [(body.slot, body.root_cause, body.cap_action)],
+        (user or {}).get("UserID") or "tv",
+    )
+    return {"ok": True, "slot": body.slot}
+
+
 @router.get("/api/tv1")
 def api_tv1(
     mono: str = Query(..., description="MONo full string"),
@@ -1368,12 +1452,13 @@ def _api_tv1_impl(mono: str, the_date: date):
     # TPT (phút)
     tpt_min = round((wip + 1) * takt_real / 60) if takt_real else 0
 
-    # OWE — dùng workers (thực tế) và elapsed minutes (cho ngày hôm nay)
-    owe_pct = 0.0
-    if sam and today_qty and workers:
-        owe_minutes = elapsed / 60 if the_date == date.today() else WORK_MINUTES_PER_DAY
-        rpt = owe_minutes * workers / today_qty
-        owe_pct = round(sam / rpt * 100, 1) if rpt else 0
+    # OWE = SAM × SL đạt ÷ (phút làm việc × số CN). Phút làm việc: hôm nay = tính đến hiện tại
+    # (7:30–17:00, trừ nghỉ), ngày cũ = 492. Số CN: LĐ thực tế nhập trên TV-1 nếu có, không thì
+    # LĐ dùng cho mục tiêu (định biên).
+    headcount_actual = _plan_headcount_actual(plan["PlanMaster_guid"], the_date)
+    owe_workers = headcount_actual or workers
+    owe_minutes = elapsed / 60 if the_date == date.today() else WORK_MINUTES_PER_DAY
+    owe_pct = _owe_pct(sam, today_qty, owe_minutes, owe_workers)
 
     # End dates
     plan_daily_aim = int(plan["DailyAim"] or 0)
@@ -1430,7 +1515,11 @@ def _api_tv1_impl(mono: str, the_date: date):
                        "Pct": round(today_qty / daily_aim * 100, 1) if daily_aim else 0},
             "Takt": {"KH": takt_kh, "TT": takt_real,
                      "Pct": round(takt_kh / takt_real * 100, 1) if takt_real else 0},
-            "OWE": {"Pct": owe_pct, "Target": round(owe_target_pct, 1)},
+            "OWE": {"Pct": owe_pct, "Target": round(owe_target_pct, 1),
+                    # Đầu vào để TV-1 ước tính OWE khi đang nhập LĐ thực tế (chưa lưu).
+                    "SAM": sam, "Qty": today_qty, "Minutes": round(owe_minutes, 2),
+                    "Workers": owe_workers, "WorkersPlan": workers,
+                    "WorkersActual": headcount_actual},
             "DefectRate": None,
             "EndDay": {
                 "Target": end_target.strftime("%d-%m") if end_target else None,

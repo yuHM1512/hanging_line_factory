@@ -157,45 +157,58 @@ def api_hourly_action_save(
     user: dict = Depends(auth.require_user),
 ):
     plan = _entry_plan_for_user(body.mono, user)
-    if body.sht_date > date.today() or len({item.slot for item in body.items}) != len(body.items):
+    save_hourly_actions(
+        plan["PlanMaster_guid"], plan["LineNo"], body.sht_date,
+        [(item.slot, item.root_cause, item.cap_action) for item in body.items],
+        user["UserID"],
+    )
+    return {"ok": True}
+
+
+def save_hourly_actions(
+    plan_guid: Any, line_no: int, sht_date: date,
+    items: list[tuple[int, str, Optional[str]]], by: Optional[str],
+) -> None:
+    """Ghi Nguyên nhân / HĐKP theo mốc giờ (dùng chung trang /entry và nút trên TV-1).
+
+    items: (slot 1..5, nguyên nhân, HĐKP). Cả hai trống -> xoá mốc đó; có HĐKP mà thiếu
+    nguyên nhân -> 422. Một transaction cho cả lô.
+    """
+    if sht_date > date.today() or len({slot for slot, _, _ in items}) != len(items):
         raise HTTPException(422, "Ngày tương lai hoặc mốc giờ trùng không hợp lệ")
-    for item in body.items:
-        if (item.cap_action or '').strip() and not item.root_cause.strip():
-            raise HTTPException(422, f"Mốc {item.slot}: cần nhập nguyên nhân")
+    for slot, root, cap in items:
+        if (cap or "").strip() and not (root or "").strip():
+            raise HTTPException(422, f"Mốc {slot}: cần nhập nguyên nhân")
     with db.get_conn() as conn:
         conn.autocommit = False
         cur = conn.cursor()
-        for item in body.items:
-            root = item.root_cause.strip()
-            cap = (item.cap_action or "").strip() or None
+        for slot, root, cap in items:
+            root = (root or "").strip()
+            cap = (cap or "").strip() or None
             cur.execute(
                 "SELECT HourlyAction_guid FROM app.tHourlyAction "
                 "WHERE PlanMaster_guid = ? AND ShtDate = ? AND Slot = ?",
-                (plan["PlanMaster_guid"], body.sht_date, item.slot),
+                (plan_guid, sht_date, slot),
             )
             existing = cur.fetchone()
             if not root and not cap:
                 if existing:
                     cur.execute("DELETE FROM app.tHourlyAction WHERE HourlyAction_guid = ?", (existing[0],))
                 continue
-            if not root:
-                raise HTTPException(422, f"Mốc {item.slot}: cần nhập nguyên nhân")
             if existing:
                 cur.execute(
                     "UPDATE app.tHourlyAction SET RootCause = ?, CAPAction = ?, "
                     "CreatedBy = ?, CreatedAt = SYSDATETIME() WHERE HourlyAction_guid = ?",
-                    (root, cap, user["UserID"], existing[0]),
+                    (root, cap, by, existing[0]),
                 )
             else:
                 cur.execute(
                     "INSERT INTO app.tHourlyAction "
                     "(ShtDate, [LineNo], PlanMaster_guid, Slot, RootCause, CAPAction, CreatedBy) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (body.sht_date, plan["LineNo"], plan["PlanMaster_guid"], item.slot,
-                     root, cap, user["UserID"]),
+                    (sht_date, line_no, plan_guid, slot, root, cap, by),
                 )
         conn.commit()
-    return {"ok": True}
 
 
 # ============================================================

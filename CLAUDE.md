@@ -282,6 +282,7 @@ Chạy theo thứ tự, không skip:
 | 024 | Tách nhu cầu mẹ (MesMONo + khoảng ngày) |
 | 025 | Ngày giao nhau khi tách nhu cầu |
 | 026 | `tPlanMaster.MesMOMGuid` — lọc scan theo MOM_guid |
+| 027 | `app.tPlanDailyHeadcount` — LĐ thực tế theo kế hoạch × ngày (nút lao động TV-1, OWE dùng số này thay LĐ định biên) |
 
 Thêm migration mới: tạo file `0NN_<tên>.sql`, chạy `.\run.ps1 -Migrate`.
 
