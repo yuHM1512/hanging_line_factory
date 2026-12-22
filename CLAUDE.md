@@ -147,7 +147,8 @@ Redirect: nếu đã login → role_home, chưa login → `/login`
 - **TV-1**: Dashboard sản lượng chính + KPI slot
 - **TV-2**: Biểu đồ tiến độ theo giờ
 - **TV-4**: Tổng hợp chất lượng (lấy data từ QLCL qua `/api/tv3/qc-data`)
-- `/tv` (setup): cấu hình gallery + rotation (localStorage)
+- `/tv` (setup): cấu hình gallery + rotation (localStorage); tab "TV tổng · Cả xưởng" chỉ chọn ngày
+- **TV tổng** (`/tv/overview?date=`, `app/tv_overview.py`, API `/tv/api/overview`): mỗi dòng = 1 kế hoạch có dữ liệu trong ngày — tổ có chuyền treo thì chỉ hiện treo, tổ không có treo mới lấy bệt; cột "Vấn đề cần giải quyết" nhập tay theo dòng (`PUT /tv/api/overview/issue`, bảng migration 028); số lấy lại từ TV-1 (`_cached_response("tv1")`); OWE xưởng = Σ(SAM×SL)/Σ(phút×LĐ), tỉ lệ đạt chỉ trên dòng có mục tiêu. Doanh thu CM chưa có nguồn (`CmActual`/`CM_TARGET_DAY` = None)
 - Thời gian làm việc: 492 phút/ngày (8h12m, đã trừ break)
 - 5 slot: 07:30-09:30, 09:30-11:30, 12:30-14:30, 14:30-16:30, Sau 16:30
 
@@ -283,12 +284,15 @@ Chạy theo thứ tự, không skip:
 | 025 | Ngày giao nhau khi tách nhu cầu |
 | 026 | `tPlanMaster.MesMOMGuid` — lọc scan theo MOM_guid |
 | 027 | `app.tPlanDailyHeadcount` — LĐ thực tế theo kế hoạch × ngày (nút lao động TV-1, OWE dùng số này thay LĐ định biên) |
+| 028 | `app.tDailyQualityIssue` — "Vấn đề cần giải quyết" (chất lượng) theo PlanKey (= MONo TV, kể cả `flat:`) × ngày, nhập trên TV tổng |
 
 Thêm migration mới: tạo file `0NN_<tên>.sql`, chạy `.\run.ps1 -Migrate`.
 
 ---
 
 ## Điểm cần chú ý khi sửa code
+
+0. **Lệnh ghi không trả dòng dùng `db.execute()`**, không dùng `db.query()` (query luôn `fetchall()` → lỗi "Previous SQL was not a query").
 
 1. **Không dùng QLCL_APP_DB trực tiếp trong query** — chỉ đọc qua HTTP API.
 2. **Không ghi vào MES_DB** — đó là DB nguồn của hệ thống nhà máy.

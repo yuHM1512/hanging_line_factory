@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>TV tổng · Bức tranh sản xuất xưởng</title>
+<link rel="stylesheet" href="/static/css/tv/base.css?v=20261123-labels">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Roboto+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  .ov .stage-inner { background: var(--canvas); gap: var(--s-5); }
+
+  /* ── Header ─────────────────────────────────────── */
+  .hdr {
+    background: linear-gradient(120deg, var(--brand-900) 0%, var(--brand-700) 62%, var(--brand-600) 100%);
+    border-radius: var(--r-lg); box-shadow: var(--sh-2); color: #fff;
+    display: flex; align-items: center; gap: var(--s-6); padding: var(--s-4) var(--s-6); min-height: 96px;
+  }
+  .hdr .ttl { display: flex; flex-direction: column; gap: 4px; }
+  .hdr .ttl .k { font-size: 12px; letter-spacing: .1em; opacity: .75; text-transform: uppercase; font-weight: 700; }
+  .hdr .ttl .v { font-size: 34px; font-weight: 800; letter-spacing: -.01em; line-height: 1.05; }
+  .hdr .grow { flex: 1; }
+  .day-nav { display: flex; align-items: center; gap: var(--s-2); }
+  .day-nav button, .day-nav input {
+    font: inherit; color: #fff; background: rgba(255,255,255,.12); border: 0;
+    border-radius: var(--r-md); height: 52px; cursor: pointer;
+  }
+  .day-nav button { width: 52px; font-size: 24px; font-weight: 700; }
+  .day-nav button:hover { background: rgba(255,255,255,.22); }
+  .day-nav input { padding: 0 var(--s-4); font-family: var(--font-mono); font-size: 22px; font-weight: 700; color-scheme: dark; }
+  .day-nav .today { width: auto; padding: 0 var(--s-4); font-size: 15px; }
+  .hdr-clock { text-align: right; display: flex; flex-direction: column; gap: 4px; padding-left: var(--s-5); border-left: 1px solid rgba(255,255,255,.18); }
+  .hdr-clock .date { font-size: 14px; color: rgba(255,255,255,.78); letter-spacing: .04em; font-weight: 500; }
+  .hdr-clock .time { font-family: var(--font-mono); font-weight: 700; font-size: 36px; line-height: 1; }
+
+  /* ── KPI band ───────────────────────────────────── */
+  .band { display: grid; grid-template-columns: repeat(5, 1fr) 1.35fr; gap: var(--s-5); }
+  .tile { background: var(--surface); border: 1px solid var(--divider); border-radius: var(--r-md); box-shadow: var(--sh-1);
+          padding: var(--s-4) var(--s-5); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .tile .k { font-size: var(--fs-label); font-weight: 700; color: var(--brand-ink); text-transform: uppercase; letter-spacing: .05em; }
+  .tile .k em { font-style: normal; text-transform: none; font-weight: 500; color: var(--ink-3); letter-spacing: 0; margin-left: 4px; }
+  .tile .v { font-family: var(--font-mono); font-weight: 700; font-size: 48px; line-height: 1; color: var(--ink); white-space: nowrap; }
+  .tile .s { font-size: 13px; color: var(--ink-2); font-weight: 600; }
+  .tile.pass { background: var(--pass-soft); border-color: var(--pass-line); }
+  .tile.pass .v { color: var(--pass-ink); }
+  .tile.fail { background: var(--fail-soft); border-color: var(--fail-line); }
+  .tile.fail .v { color: var(--fail-ink); }
+  .tile .v.pending { font-family: var(--font-sans); font-size: 22px; color: var(--ink-3); font-weight: 600; padding-top: 14px; }
+  .targets { background: var(--brand-soft); border-color: var(--divider); }
+  .targets .row { display: flex; justify-content: space-between; align-items: baseline; font-size: 15px; font-weight: 600; color: var(--ink-2); }
+  .targets .row b { font-family: var(--font-mono); font-size: 20px; color: var(--fail-ink); }
+  .targets .row b.pending { font-family: var(--font-sans); font-size: 14px; color: var(--ink-3); font-weight: 600; }
+
+  /* ── Table ──────────────────────────────────────── */
+  .tbl-card { flex: 1; min-height: 0; background: var(--surface); border: 1px solid var(--divider); border-radius: var(--r-md);
+              box-shadow: var(--sh-1); overflow: hidden; display: flex; flex-direction: column; }
+  .tbl-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  thead th {
+    position: sticky; top: 0; z-index: 1; background: var(--brand-800); color: #fff;
+    font-size: 15px; font-weight: 700; padding: 12px 8px; line-height: 1.2; text-align: center;
+  }
+  thead th em { display: block; font-style: normal; font-weight: 500; font-size: 11px; opacity: .7; }
+  tbody td {
+    font-size: 21px; padding: 10px 8px; text-align: center; color: var(--ink);
+    border-bottom: 1px solid var(--divider-2); vertical-align: middle;
+  }
+  tbody tr:nth-child(even) td { background: var(--surface-2); }
+  td.num { font-family: var(--font-mono); font-weight: 700; }
+  td.line { font-family: var(--font-mono); font-weight: 800; font-size: 26px; color: var(--brand-ink); }
+  td.line small { display: block; font-family: var(--font-sans); font-size: 11px; font-weight: 700; color: var(--warn-ink); letter-spacing: .04em; }
+  td.demand { font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--ink-2); word-break: break-all; }
+  td.issues { text-align: left; font-size: 16px; line-height: 1.35; color: var(--ink); }
+  td.issues .cell { display: flex; align-items: center; gap: var(--s-3); }
+  td.issues .clamp { flex: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+  td.issues .clamp.none { color: var(--ink-3); font-style: italic; font-size: 14px; }
+  .edit-btn { flex-shrink: 0; width: 38px; height: 38px; border: 0; border-radius: var(--r-md); cursor: pointer;
+              background: var(--brand-soft); color: var(--brand-ink); font-size: 18px; opacity: .55; transition: opacity .15s, background .15s; }
+  .edit-btn:hover, .edit-btn:focus { opacity: 1; background: var(--brand-700); color: #fff; outline: none; }
+
+  /* ── Modal nhập vấn đề ──────────────────────────── */
+  #iss-modal { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; background: rgba(20,35,59,.45); }
+  #iss-modal.show { display: flex; }
+  #iss-modal * { box-sizing: border-box; }
+  .iss-box { width: 760px; background: var(--surface); border-radius: var(--r-lg); box-shadow: var(--sh-3); padding: var(--s-6); display: flex; flex-direction: column; gap: var(--s-4); }
+  .iss-box h3 { margin: 0; font-size: 24px; color: var(--brand-ink); }
+  .iss-box .meta { font-size: 15px; color: var(--ink-2); line-height: 1.5; }
+  .iss-box .meta b { color: var(--ink); font-family: var(--font-mono); }
+  .iss-box textarea { width: 100%; min-height: 200px; resize: vertical; font: inherit; font-size: 19px; line-height: 1.45; color: var(--ink);
+                      padding: var(--s-3) var(--s-4); border: 2px solid var(--divider); border-radius: var(--r-md); background: var(--surface-2); }
+  .iss-box textarea:focus { outline: none; border-color: var(--brand-500); background: #fff; }
+  .iss-box .cnt { font-size: 13px; color: var(--ink-3); text-align: right; margin-top: -8px; }
+  .iss-box .msg { font-size: 14px; color: var(--fail-ink); min-height: 18px; }
+  .iss-box .acts { display: flex; gap: var(--s-3); justify-content: flex-end; }
+  .iss-box .acts button { font: inherit; font-size: 16px; font-weight: 700; border: 0; border-radius: var(--r-md); padding: 12px 22px; cursor: pointer; }
+  .iss-box .acts .ghost { background: var(--surface-2); color: var(--ink-2); }
+  .iss-box .acts .danger { background: var(--fail-soft); color: var(--fail-ink); margin-right: auto; }
+  .iss-box .acts .primary { background: var(--brand-700); color: #fff; }
+  .iss-box .acts button:disabled { opacity: .4; cursor: default; }
+  td.pass { background: var(--pass-solid) !important; color: #fff; }
+  td.fail { background: var(--fail-solid) !important; color: #fff; }
+  td.ink-pass { color: var(--pass-ink); }
+  td.ink-fail { color: var(--fail-ink); }
+  td.muted { color: var(--ink-3); }
+  td.err { text-align: left; color: var(--fail-ink); font-size: 14px; }
+  .empty { padding: 80px; text-align: center; font-size: 22px; color: var(--ink-3); }
+  .foot { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-3); padding: 8px var(--s-4); background: var(--surface-2); }
+</style>
+</head>
+<body class="ov">
+<div class="stage-wrap">
+<div class="stage" id="stage">
+<div class="stage-inner">
+
+  <header class="hdr">
+    <div class="ttl">
+      <span class="k">TV tổng · Bức tranh sản xuất xưởng</span>
+      <span class="v">Theo dõi sản xuất theo ngày</span>
+    </div>
+    <div class="grow"></div>
+    <div class="day-nav">
+      <button id="prev" title="Ngày trước">‹</button>
+      <input type="date" id="day">
+      <button id="next" title="Ngày sau">›</button>
+      <button class="today" id="today">Hôm nay</button>
+    </div>
+    <div class="hdr-clock"><span class="date" id="clock-date"></span><span class="time" id="clock-time"></span></div>
+  </header>
+
+  <section class="band">
+    <div class="tile"><span class="k">Ngày</span><span class="v" id="t-day">—</span><span class="s" id="t-plans"></span></div>
+    <div class="tile"><span class="k">Tổng LĐ</span><span class="v" id="t-workers">—</span><span class="s">LĐ thực tế, chưa nhập → định biên</span></div>
+    <div class="tile" id="tile-cm"><span class="k">CM thực hiện <em>ngày / XN</em></span><span class="v pending" id="t-cm">Chờ dữ liệu doanh thu</span><span class="s" id="t-cm-s"></span></div>
+    <div class="tile" id="tile-owe"><span class="k">OWE xưởng <em>mục tiêu &gt; <span id="owe-tg">70</span>%</em></span><span class="v" id="t-owe">—</span><span class="s">Σ(SAM × SL) ÷ Σ(phút × LĐ)</span></div>
+    <div class="tile" id="tile-ach"><span class="k">Tỉ lệ đạt <em>NS thực tế ÷ mục tiêu</em></span><span class="v" id="t-ach">—</span><span class="s" id="t-ach-s"></span></div>
+    <div class="tile targets">
+      <span class="k">KPI mục tiêu</span>
+      <div class="row">Tỉ lệ hàng lỗi Endline <b id="kpi-endline">5.0%</b></div>
+      <div class="row">Tỉ lệ hàng lỗi khi Final <b id="kpi-final">3.0%</b></div>
+      <div class="row">Doanh thu CM ngày / XN <b id="kpi-cm">—</b></div>
+    </div>
+  </section>
+
+  <section class="tbl-card">
+    <div class="tbl-scroll" id="tbl-scroll">
+      <table>
+        <colgroup>
+          <col style="width:90px"><col style="width:80px"><col style="width:80px"><col style="width:130px">
+          <col style="width:230px"><col style="width:110px"><col style="width:110px"><col style="width:110px">
+          <col style="width:110px"><col style="width:110px"><col style="width:110px"><col>
+        </colgroup>
+        <thead><tr>
+          <th>Tổ<em>Line</em></th><th>LĐ<em>Workers</em></th><th>Vắng<em>Absent</em></th>
+          <th>Mã hàng<em>Style</em></th><th>Nhu cầu<em>Demand</em></th><th>N.Rải chuyền<em>First hang</em></th>
+          <th>NS mục tiêu<em>Target</em></th><th>NS thực tế<em>Actual</em></th><th>NS (%)</th>
+          <th>Endline (%)<em>Lỗi</em></th><th>OWE (%)</th><th>Vấn đề cần giải quyết<em>Kỹ thuật, chất lượng · bấm ✎ để nhập</em></th>
+        </tr></thead>
+        <tbody id="rows"><tr><td colspan="12" class="empty">Đang tải…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="foot"><span id="foot-l"></span><span id="foot-r"></span></div>
+  </section>
+
+</div>
+</div>
+</div>
+
+<div id="iss-modal" role="dialog" aria-modal="true">
+  <div class="iss-box">
+    <h3>Vấn đề cần giải quyết</h3>
+    <div class="meta" id="iss-meta"></div>
+    <textarea id="iss-text" maxlength="1000" placeholder="VD: Vắt sổ sườn lệch tam giác. Đầu lưng sole. Diễu decoup trên to nhỏ."></textarea>
+    <div class="cnt"><span id="iss-cnt">0</span>/1000</div>
+    <div class="msg" id="iss-msg"></div>
+    <div class="acts">
+      <button class="danger" id="iss-del">Xoá vấn đề</button>
+      <button class="ghost" id="iss-cancel">Huỷ</button>
+      <button class="primary" id="iss-save">Lưu</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const INIT_DATE = "{{ init_date }}";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayIso = () => iso(new Date());
+const fmtN = (v) => v == null ? '—' : Number(v).toLocaleString('vi-VN');
+const fmtP = (v) => v == null ? '—' : `${Number(v).toFixed(1)}%`;
+const ddmm = (s) => { if (!s) return '—'; const [y, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}`; };
+
+let day = INIT_DATE || todayIso();
+let timer = null;
+
+function fitStage() {
+  $('stage').style.transform = 'scale(' + Math.min(innerWidth / 1920, innerHeight / 1080) + ')';
+}
+addEventListener('resize', fitStage); fitStage();
+
+function tick() {
+  const n = new Date();
+  $('clock-time').textContent = `${pad(n.getHours())}:${pad(n.getMinutes())}`;
+  $('clock-date').textContent = n.toLocaleDateString('vi-VN', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+setInterval(tick, 10000); tick();
+
+function setTile(id, state) {
+  const el = $(id); el.classList.remove('pass', 'fail'); if (state) el.classList.add(state);
+}
+
+function row(r, kpi) {
+  const line = `<td class="line">${esc(r.To)}${r.IsFlat ? '<small>CHUYỀN BỆT</small>' : ''}</td>`;
+  if (r.Error) {
+    return `<tr>${line}<td colspan="3" class="muted">${esc(r.MaHang)}</td><td class="demand">${esc(r.NhuCau)}</td>`
+         + `<td colspan="7" class="err">Không tính được: ${esc(r.Error)}</td></tr>`;
+  }
+  const ns = r.NsPct == null ? '' : (r.NsPct >= 100 ? 'pass' : 'fail');
+  const endl = r.EndlinePct == null ? 'muted' : (r.EndlinePct <= kpi.EndlineTarget ? 'pass' : 'fail');
+  const owe = r.OwePct == null ? 'muted' : (r.OwePct >= kpi.OweTarget ? 'ink-pass' : 'ink-fail');
+  const absent = r.Absent == null ? '<td class="num muted">—</td>' : `<td class="num">${fmtN(r.Absent)}</td>`;
+  const issues = `<td class="issues"><div class="cell">`
+    + (r.Issues ? `<div class="clamp" title="${esc(r.Issues)}">${esc(r.Issues)}</div>` : '<div class="clamp none">Chưa nhập</div>')
+    + (canEdit() ? `<button class="edit-btn" data-mono="${esc(r.MONo)}" title="Nhập vấn đề chất lượng">✎</button>` : '')
+    + `</div></td>`;
+  return `<tr>${line}<td class="num">${fmtN(r.Workers)}</td>${absent}`
+       + `<td class="num">${esc(r.MaHang || '—')}</td><td class="demand">${esc(r.NhuCau || '—')}</td>`
+       + `<td class="num">${ddmm(r.FirstHangDate)}</td><td class="num" style="color:var(--fail-ink)">${fmtN(r.Target)}</td>`
+       + `<td class="num">${fmtN(r.Actual)}</td><td class="num ${ns}">${fmtP(r.NsPct)}</td>`
+       + `<td class="num ${endl}">${fmtP(r.EndlinePct)}</td><td class="num ${owe}">${fmtP(r.OwePct)}</td>${issues}</tr>`;
+}
+
+let lastData = null;
+const canEdit = () => day <= todayIso();   // không nhập cho ngày tương lai
+
+function render(d) {
+  lastData = d;
+  const s = d.summary, k = d.kpi;
+  $('t-day').textContent = ddmm(d.date).replace('/', '-');
+  $('t-plans').textContent = `${s.Plans} kế hoạch · ${s.Lines} tổ`;
+  $('t-workers').textContent = fmtN(s.Workers);
+  $('owe-tg').textContent = k.OweTarget;
+  $('t-owe').textContent = fmtP(s.OwePct);
+  setTile('tile-owe', s.OwePct == null ? null : (s.OwePct >= k.OweTarget ? 'pass' : 'fail'));
+  $('t-ach').textContent = fmtP(s.AchievePct);
+  $('t-ach-s').textContent = s.Target
+    ? `${fmtN(s.Actual)} / ${fmtN(s.Target)} SP (dòng có mục tiêu)`
+    : `Chưa có NS mục tiêu · đã ra ${fmtN(s.ActualAll)} SP`;
+  setTile('tile-ach', s.AchievePct == null ? null : (s.AchievePct >= 100 ? 'pass' : 'fail'));
+  if (s.CmActual != null) {
+    $('t-cm').classList.remove('pending');
+    $('t-cm').textContent = '$' + fmtN(Math.round(s.CmActual));
+  }
+  $('kpi-endline').textContent = fmtP(k.EndlineTarget);
+  $('kpi-final').textContent = fmtP(k.FinalTarget);
+  $('kpi-cm').textContent = k.CmTarget == null ? 'chờ dữ liệu' : '$' + fmtN(k.CmTarget);
+  $('kpi-cm').classList.toggle('pending', k.CmTarget == null);
+  $('rows').innerHTML = d.rows.length
+    ? d.rows.map(r => row(r, k)).join('')
+    : '<tr><td colspan="12" class="empty">Không có kế hoạch nào có dữ liệu trong ngày này</td></tr>';
+  $('foot-l').textContent = `Endline xưởng: ${fmtP(s.EndlinePct)} · Nguồn: TV-1 từng kế hoạch (MES + Sheet chuyền bệt)`;
+  $('foot-r').textContent = 'Cập nhật ' + new Date().toLocaleTimeString('vi-VN');
+}
+
+async function load() {
+  clearTimeout(timer);
+  $('day').value = day;
+  const url = new URL(location.href); url.searchParams.set('date', day); history.replaceState(null, '', url);
+  try {
+    const res = await fetch(`/tv/api/overview?date=${day}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    render(await res.json());
+  } catch (e) {
+    $('rows').innerHTML = `<tr><td colspan="12" class="empty">Lỗi tải dữ liệu: ${esc(e.message)}</td></tr>`;
+  }
+  // Hôm nay: tự làm mới mỗi 60 s; ngày cũ: 10 phút (số đã chốt).
+  timer = setTimeout(load, day === todayIso() ? 60000 : 600000);
+}
+
+function shift(n) {
+  const d = new Date(day + 'T00:00:00'); d.setDate(d.getDate() + n); day = iso(d); load();
+}
+$('prev').onclick = () => shift(-1);
+$('next').onclick = () => shift(1);
+$('today').onclick = () => { day = todayIso(); load(); };
+$('day').onchange = (e) => { if (e.target.value) { day = e.target.value; load(); } };
+
+// Bảng dài hơn màn hình (TV không có chuột): tự cuộn chậm xuống rồi quay lại đầu.
+(function autoScroll() {
+  // Dừng 5 s ở đầu, cuộn 1px/50ms, dừng 5 s ở cuối rồi nhảy về đầu. Người dùng lăn chuột → nghỉ 10 s.
+  const el = $('tbl-scroll'); let hold = 100;
+  setInterval(() => {
+    if (el.scrollHeight <= el.clientHeight + 2) return;
+    if (hold > 0) { hold--; return; }
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) { el.scrollTop = 0; hold = 100; return; }
+    el.scrollTop += 1;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) hold = 100;
+  }, 50);
+  el.addEventListener('wheel', () => { hold = 200; });
+})();
+
+// ── Nhập vấn đề chất lượng theo dòng ──
+let issRow = null;
+function openIssue(mono) {
+  const r = (lastData?.rows || []).find(x => x.MONo === mono);
+  if (!r) return;
+  issRow = r;
+  $('iss-meta').innerHTML = `Tổ <b>${esc(r.To)}</b>${r.IsFlat ? ' (chuyền bệt)' : ''} · Mã hàng <b>${esc(r.MaHang || '—')}</b>`
+    + ` · Nhu cầu <b>${esc(r.NhuCau || '—')}</b> · Ngày <b>${ddmm(day)}</b>`
+    + (r.IssueBy ? `<br>Sửa lần cuối: ${esc(r.IssueBy)} lúc ${esc(r.IssueAt || '')}` : '');
+  $('iss-text').value = r.Issues || '';
+  $('iss-msg').textContent = '';
+  $('iss-del').hidden = !r.Issues;
+  updIss();
+  $('iss-modal').classList.add('show');
+  setTimeout(() => $('iss-text').focus(), 30);
+}
+function closeIssue() { $('iss-modal').classList.remove('show'); issRow = null; }
+function updIss() {
+  const v = $('iss-text').value;
+  $('iss-cnt').textContent = v.length;
+  $('iss-save').disabled = v.trim() === (issRow?.Issues || '').trim();
+}
+async function saveIssue(text) {
+  const btns = ['iss-save', 'iss-del', 'iss-cancel'].map($);
+  btns.forEach(b => b.disabled = true);
+  try {
+    const res = await fetch('/tv/api/overview/issue', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mono: issRow.MONo, date: day, issue: text }),
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(typeof j.detail === 'string' ? j.detail : `HTTP ${res.status}`);
+    }
+    closeIssue();
+    load();
+  } catch (e) {
+    $('iss-msg').textContent = 'Không lưu được: ' + e.message;
+  } finally {
+    btns.forEach(b => b.disabled = false); if (issRow) updIss();
+  }
+}
+$('rows').addEventListener('click', (e) => {
+  const b = e.target.closest('.edit-btn'); if (b) openIssue(b.dataset.mono);
+});
+$('iss-text').addEventListener('input', updIss);
+$('iss-save').onclick = () => saveIssue($('iss-text').value);
+$('iss-del').onclick = () => saveIssue('');
+$('iss-cancel').onclick = closeIssue;
+$('iss-modal').addEventListener('click', (e) => { if (e.target.id === 'iss-modal') closeIssue(); });
+document.addEventListener('keydown', (e) => {
+  if (!issRow) return;
+  if (e.key === 'Escape') closeIssue();
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('iss-save').disabled) saveIssue($('iss-text').value);
+});
+
+load();
+</script>
+</body>
+</html>

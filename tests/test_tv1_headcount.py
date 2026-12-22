@@ -39,9 +39,11 @@ class HeadcountApiTests(unittest.TestCase):
         self.client = TestClient(app)
         self.calls = []
         p1 = patch.object(tv, "_resolve_plan_full", return_value=PLAN)
-        p2 = patch.object(tv.db, "query", side_effect=lambda sql, params=None: self.calls.append((sql, params)) or [])
+        # Lệnh ghi phải đi qua db.execute: db.query fetchall() lỗi "Previous SQL was not a query".
+        p2 = patch.object(tv.db, "execute", side_effect=lambda sql, params=None: self.calls.append((sql, params)) or 1)
         p3 = patch.object(tv.auth, "get_session_user", return_value=None)
-        for p in (p1, p2, p3):
+        p4 = patch.object(tv.db, "query", side_effect=AssertionError("write via db.query"))
+        for p in (p1, p2, p3, p4):
             p.start()
             self.addCleanup(p.stop)
 

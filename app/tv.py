@@ -198,6 +198,52 @@ def page_tv4(
     )
 
 
+@router.get("/overview")
+def page_overview(request: Request, date: Optional[date] = None):
+    """TV tổng: bức tranh sản xuất cả xưởng theo ngày."""
+    return templates.TemplateResponse(
+        "tv/overview.html",
+        {"request": request, "init_date": str(date) if date else ""},
+    )
+
+
+@router.get("/api/overview")
+def api_overview(the_date: date = Query(..., alias="date")):
+    from . import tv_overview
+    return _cached_response("overview", "*", the_date, lambda: tv_overview.build(the_date))
+
+
+class QualityIssueIn(BaseModel):
+    mono: str = Field(..., min_length=1, max_length=150)
+    date: date
+    issue: str = Field("", max_length=1000)   # rỗng = xoá
+
+
+@router.put("/api/overview/issue")
+def api_overview_issue(body: QualityIssueIn, request: Request):
+    """Lưu "Vấn đề cần giải quyết" (chất lượng) của 1 dòng TV tổng cho 1 ngày.
+
+    TV không đăng nhập; có cookie thì ghi tên người sửa. Ghi xong middleware xoá cache TV.
+    """
+    if body.date > date.today():
+        raise HTTPException(422, "Không nhập vấn đề cho ngày tương lai")
+    text = body.issue.strip()
+    if not text:
+        db.execute("DELETE FROM app.tDailyQualityIssue WHERE PlanKey = ? AND ShtDate = ?",
+                 (body.mono, body.date))
+    else:
+        user = auth.get_session_user(request)
+        by = (user or {}).get("UserID") or "tv"
+        db.execute(
+            "UPDATE app.tDailyQualityIssue SET Issue = ?, UpdatedAt = SYSDATETIME(), UpdatedBy = ? "
+            "WHERE PlanKey = ? AND ShtDate = ?; "
+            "IF @@ROWCOUNT = 0 INSERT INTO app.tDailyQualityIssue (PlanKey, ShtDate, Issue, UpdatedBy) "
+            "VALUES (?, ?, ?, ?);",
+            (text, by, body.mono, body.date, body.mono, body.date, text, by),
+        )
+    return {"ok": True, "mono": body.mono, "date": body.date.isoformat(), "issue": text}
+
+
 @router.get("/gallery")
 def page_gallery(
     request: Request,
@@ -1342,12 +1388,12 @@ def api_tv1_headcount(body: HeadcountIn, request: Request):
     plan = _resolve_plan_full(body.mono)
     guid = plan["PlanMaster_guid"]
     if body.headcount is None:
-        db.query("DELETE FROM app.tPlanDailyHeadcount WHERE PlanMaster_guid = ? AND ShtDate = ?",
+        db.execute("DELETE FROM app.tPlanDailyHeadcount WHERE PlanMaster_guid = ? AND ShtDate = ?",
                  (guid, body.date))
     else:
         user = auth.get_session_user(request)
         by = (user or {}).get("UserID") or "tv"
-        db.query(
+        db.execute(
             "UPDATE app.tPlanDailyHeadcount SET Headcount = ?, MONo = ?, UpdatedAt = SYSDATETIME(), "
             "UpdatedBy = ? WHERE PlanMaster_guid = ? AND ShtDate = ?; "
             "IF @@ROWCOUNT = 0 INSERT INTO app.tPlanDailyHeadcount "

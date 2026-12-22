@@ -76,6 +76,18 @@ def query(sql: str, params: Iterable[Any] | None = None, *, timeout: int | None 
     return rows
 
 
+def execute(sql: str, params: Iterable[Any] | None = None, *, timeout: int | None = None) -> int:
+    """Chạy câu lệnh ghi (INSERT/UPDATE/DELETE) không trả dòng; trả số dòng bị ảnh hưởng.
+
+    `query()` luôn fetchall() nên lỗi "Previous SQL was not a query" với lệnh ghi thuần.
+    """
+    with get_conn() as conn:
+        conn.timeout = timeout if timeout is not None else QUERY_TIMEOUT
+        cur = conn.cursor()
+        cur.execute(_expand(sql), tuple(params) if params else ())
+        return cur.rowcount
+
+
 def ping() -> dict:
     try:
         rows = query("SELECT @@SERVERNAME AS server, DB_NAME() AS db, GETDATE() AS now")

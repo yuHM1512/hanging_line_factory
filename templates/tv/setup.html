@@ -176,6 +176,8 @@
   }
   .note-strip strong { color: var(--on-surface); font-weight: 600; }
 
+  .preview-overview { margin-bottom: 2rem; }
+  [hidden] { display: none !important; }
   .modal { display: none; position: fixed; inset: 0; background: #0A1424; z-index: 200; }
   .modal.show { display: flex; align-items: center; justify-content: center; }
   .modal iframe { width: 100vw; height: 100vh; border: none; background: #0A1424; }
@@ -219,6 +221,12 @@
     <div class="control-panel">
       <h3 class="panel-title">Kế hoạch &amp; ngày xem</h3>
 
+      <div class="tab-bar" id="mode-bar" style="width:100%; margin-bottom:1rem">
+        <button class="active" data-mode="line">Theo tổ</button>
+        <button data-mode="overview">TV tổng · Cả xưởng</button>
+      </div>
+
+      <div id="line-fields">
       <label class="field">
         <span class="field-label">Tổ</span>
         <select id="sel-line"><option value="">— Đang tải... —</option></select>
@@ -233,6 +241,7 @@
         <span class="field-label">Kế hoạch / Nhu cầu mẹ · (B) Chuyền bệt</span>
         <select id="sel-mono"><option value="">— Chọn tổ trước —</option></select>
       </label>
+      </div>
 
       <div class="row-2">
         <label class="field">
@@ -242,6 +251,7 @@
         <button class="btn btn-primary" id="btn-apply">Áp dụng</button>
       </div>
       <div id="date-hint" class="hint"></div>
+      <div id="ov-hint" class="hint" hidden>Tổng hợp mọi kế hoạch (chuyền treo + chuyền bệt) có dữ liệu trong ngày: LĐ, NS mục tiêu/thực tế, Endline, OWE, vấn đề cần giải quyết.</div>
 
       <div class="link-row" id="link-row" hidden>
         <input type="text" id="gallery-url" readonly />
@@ -264,6 +274,7 @@
         <button class="btn-soft" onclick="openOne(2)">Mở TV-2</button>
         <button class="btn-soft" onclick="openOne(3)">Mở TV-3</button>
         <button class="btn-soft" onclick="openOne(4)">Mở TV-4</button>
+        <button class="btn-soft" onclick="openOverview()">Mở TV tổng</button>
       </div>
       <div class="flat-sync">
         <button class="btn-soft" id="btn-flat-sync">↻ Sync ngay · Chuyền bệt</button>
@@ -272,7 +283,18 @@
     </div>
   </section>
 
-  <section class="preview-grid">
+  <section class="preview-overview" id="ov-section" hidden>
+    <div class="preview-card" id="ov-card">
+      <div class="pc-head">
+        <div><div class="ct">TV tổng · Bức tranh sản xuất xưởng</div><div class="ce">Daily factory overview · mọi tổ trong 1 ngày</div></div>
+        <span class="tv-badge">TV tổng</span>
+      </div>
+      <div class="pc-preview"><div class="empty">Chọn ngày rồi bấm "Áp dụng"</div></div>
+      <div class="card-foot"><span>LĐ · NS · Endline · OWE · Vấn đề cần giải quyết</span><a class="open-link" href="#" target="_blank">Mở toàn màn →</a></div>
+    </div>
+  </section>
+
+  <section class="preview-grid" id="line-section">
     <div class="preview-card" data-tv="1">
       <div class="pc-head">
         <div><div class="ct">Sản lượng &amp; nhịp độ</div><div class="ce">Hourly output &amp; takt</div></div>
@@ -494,7 +516,7 @@ function updateDateHint() {
 function updateGalleryLink() {
   const mono = document.getElementById('sel-mono').value;
   const row = document.getElementById('link-row');
-  if (!mono) { row.hidden = true; return; }
+  if (!mono || cfg.mode === 'overview') { row.hidden = true; return; }
   row.hidden = false;
   document.getElementById('gallery-url').value =
     `${location.origin}/tv/gallery?mono=${encodeURIComponent(mono)}`;
@@ -518,6 +540,7 @@ function buildURL(tvId) {
 }
 
 function updatePreviews() {
+  if (cfg.mode === 'overview') { updateOverviewPreview(); return; }
   for (const tv of TV_LIST) {
     const card = document.querySelector(`.preview-card[data-tv="${tv.id}"]`);
     const preview = card.querySelector('.pc-preview');
@@ -537,8 +560,62 @@ function updatePreviews() {
   }
 }
 
+// ── Chế độ: theo tổ / TV tổng ──
+function overviewURL() {
+  return `/tv/overview?date=${cfg.date || ''}`;
+}
+function setMode(mode) {
+  cfg.mode = mode === 'overview' ? 'overview' : 'line';
+  const ov = cfg.mode === 'overview';
+  document.querySelectorAll('#mode-bar button').forEach(b => b.classList.toggle('active', b.dataset.mode === cfg.mode));
+  document.getElementById('line-fields').hidden = ov;
+  document.getElementById('date-hint').hidden = ov;
+  document.getElementById('ov-hint').hidden = !ov;
+  document.getElementById('link-row').hidden = ov || !document.getElementById('sel-mono').value;
+  document.getElementById('line-section').hidden = ov;
+  document.getElementById('ov-section').hidden = !ov;
+  saveCfg();
+  updatePreviews();
+}
+document.getElementById('mode-bar').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mode]');
+  if (btn) setMode(btn.dataset.mode);
+});
+function updateOverviewPreview() {
+  const card = document.getElementById('ov-card');
+  const preview = card.querySelector('.pc-preview');
+  if (!cfg.date) {
+    preview.innerHTML = '<div class="empty">Chọn ngày rồi bấm "Áp dụng"</div>';
+    card.querySelector('.open-link').href = '#';
+    return;
+  }
+  const url = overviewURL();
+  preview.innerHTML = `<iframe src="${url}" scrolling="no"></iframe>`;
+  card.querySelector('.open-link').href = url;
+  setTimeout(() => {
+    const iframe = preview.querySelector('iframe');
+    if (iframe) iframe.style.transform = `scale(${preview.clientWidth / 1920})`;
+  }, 200);
+}
+function openOverview() {
+  cfg.date = document.getElementById('inp-date').value || cfg.date;
+  if (!cfg.date) { Admin.toast('Cần chọn ngày', 'error'); return; }
+  saveCfg();
+  document.getElementById('modal-iframe').src = overviewURL();
+  document.getElementById('modal-info').textContent = 'TV tổng · Bức tranh sản xuất xưởng';
+  document.getElementById('modal').classList.add('show');
+}
+
 // ── Apply button ──
 document.getElementById('btn-apply').addEventListener('click', () => {
+  if (cfg.mode === 'overview') {
+    cfg.date = document.getElementById('inp-date').value;
+    if (!cfg.date) { Admin.toast('Cần chọn ngày', 'error'); return; }
+    saveCfg();
+    updateOverviewPreview();
+    Admin.toast('Đã áp dụng. Bấm "Mở TV tổng" để xem fullscreen.', 'ok');
+    return;
+  }
   cfg.mono = document.getElementById('sel-mono').value;
   cfg.date = document.getElementById('inp-date').value;
   cfg.line = document.getElementById('sel-line').value;
@@ -604,7 +681,8 @@ document.addEventListener('keydown', (e) => {
 // ── Init from localStorage ──
 if (cfg.date) document.getElementById('inp-date').value = cfg.date;
 if (cfg.interval) document.getElementById('inp-interval').value = cfg.interval;
-loadLines().then(() => updatePreviews());
+if (cfg.mode === 'overview' && !cfg.date) document.getElementById('inp-date').value = new Date().toLocaleDateString('sv-SE');
+loadLines().then(() => setMode(cfg.mode));
 loadFlatSyncStatus();
 window.addEventListener('resize', updatePreviews);
 </script>
