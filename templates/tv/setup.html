@@ -99,6 +99,7 @@
     background: var(--surface-container-low); border: none;
     border-radius: var(--r-md); color: var(--on-surface);
   }
+  .link-row .link-label { font-size: 0.78rem; font-weight: 700; color: var(--primary); white-space: nowrap; }
   .link-row .btn-copy {
     background: var(--primary); color: var(--on-primary);
     border: none; border-radius: var(--r-md);
@@ -257,6 +258,13 @@
         <input type="text" id="gallery-url" readonly />
         <button class="btn-copy" id="btn-copy">Copy link</button>
       </div>
+
+      <div class="link-row" id="ov-link-row" hidden>
+        <span class="link-label">Link tổng</span>
+        <input type="text" id="ov-url" readonly />
+        <button class="btn-copy" id="btn-ov-copy">Copy link</button>
+      </div>
+      <div id="ov-link-hint" class="hint" hidden></div>
     </div>
 
     <div class="control-panel">
@@ -522,16 +530,15 @@ function updateGalleryLink() {
     `${location.origin}/tv/gallery?mono=${encodeURIComponent(mono)}`;
 }
 
-document.getElementById('btn-copy').addEventListener('click', () => {
-  const input = document.getElementById('gallery-url');
-  navigator.clipboard.writeText(input.value).then(() => {
-    Admin.toast('Đã copy link!', 'ok');
-  }).catch(() => {
-    input.select();
-    document.execCommand('copy');
-    Admin.toast('Đã copy link!', 'ok');
-  });
-});
+function copyInput(id) {
+  const input = document.getElementById(id);
+  const done = () => Admin.toast('Đã copy link!', 'ok');
+  // clipboard API chỉ có trên https/localhost; IP LAN (http) dùng execCommand.
+  (navigator.clipboard ? navigator.clipboard.writeText(input.value) : Promise.reject())
+    .then(done).catch(() => { input.select(); document.execCommand('copy'); done(); });
+}
+document.getElementById('btn-copy').addEventListener('click', () => copyInput('gallery-url'));
+document.getElementById('btn-ov-copy').addEventListener('click', () => copyInput('ov-url'));
 
 // ── Build URL + Preview ──
 function buildURL(tvId) {
@@ -561,9 +568,21 @@ function updatePreviews() {
 }
 
 // ── Chế độ: theo tổ / TV tổng ──
-function overviewURL() {
-  return `/tv/overview?date=${cfg.date || ''}`;
+const todayStr = () => new Date().toLocaleDateString('sv-SE');
+// Link tổng: ngày = hôm nay → không gắn ?date= (TV luôn hiện hôm nay, tự sang ngày mới);
+// chọn ngày khác → link cố định ngày đó.
+function overviewURL(d = cfg.date) {
+  return !d || d === todayStr() ? '/tv/overview' : `/tv/overview?date=${d}`;
 }
+function updateOverviewLink() {
+  const d = document.getElementById('inp-date').value;
+  document.getElementById('ov-url').value = location.origin + overviewURL(d);
+  const [y, m, dd] = (d || todayStr()).split('-');
+  document.getElementById('ov-link-hint').textContent = !d || d === todayStr()
+    ? 'Link mặc định: luôn hiện ngày hôm nay, qua nửa đêm tự sang ngày mới.'
+    : `Link cố định ngày ${dd}/${m}/${y}. Bấm "Hôm nay" trên TV để quay về ngày hiện tại.`;
+}
+document.getElementById('inp-date').addEventListener('input', () => { if (cfg.mode === 'overview') updateOverviewLink(); });
 function setMode(mode) {
   cfg.mode = mode === 'overview' ? 'overview' : 'line';
   const ov = cfg.mode === 'overview';
@@ -572,6 +591,12 @@ function setMode(mode) {
   document.getElementById('date-hint').hidden = ov;
   document.getElementById('ov-hint').hidden = !ov;
   document.getElementById('link-row').hidden = ov || !document.getElementById('sel-mono').value;
+  document.getElementById('ov-link-row').hidden = !ov;
+  document.getElementById('ov-link-hint').hidden = !ov;
+  if (ov) {
+    if (!document.getElementById('inp-date').value) document.getElementById('inp-date').value = todayStr();
+    updateOverviewLink();
+  }
   document.getElementById('line-section').hidden = ov;
   document.getElementById('ov-section').hidden = !ov;
   saveCfg();

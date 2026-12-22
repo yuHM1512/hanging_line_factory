@@ -1,7 +1,7 @@
 """TV tổng: bức tranh sản xuất cả xưởng trong 1 ngày (mỗi dòng = 1 kế hoạch đang chạy).
 
 Mỗi dòng lấy lại đúng số của TV-1 (cùng cache `_cached_response("tv1", ...)`) để TV tổng và TV-1
-không bao giờ lệch nhau. Doanh thu CM chưa có nguồn → trả None, giao diện hiện "chờ dữ liệu".
+không bao giờ lệch nhau. Doanh thu CM (USD, Bravo8) ghép sau ở `cm_revenue.attach`.
 """
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from typing import Any, Optional
 OWE_TARGET_XN = 70.0
 ENDLINE_TARGET = 5.0
 FINAL_TARGET = 3.0
-CM_TARGET_DAY: Optional[float] = None   # chưa có nguồn doanh thu CM
+CM_TARGET_DAY: Optional[float] = None   # USD/ngày/XN — chưa có mục tiêu
 
-_MAX_WORKERS = 4
+_MAX_WORKERS = 8   # mỗi dòng độc lập; phần lớn thời gian là chờ SQL/Sheet
 
 
 def _plans_on(the_date: date) -> list[dict]:
@@ -38,9 +38,10 @@ def _defect_pct(mono: str, the_date: date, tv1: dict) -> Optional[float]:
     from .flat_tv import PREFIX
     if mono.startswith(PREFIX):
         return ((tv1.get("stats") or {}).get("DefectRate") or {}).get("Pct")
-    from .tv import api_tv1_qc
+    from .tv import _cached_response, api_tv1_qc
     try:
-        return (api_tv1_qc(mono=mono, the_date=the_date).get("DefectRate") or {}).get("Pct")
+        qc = _cached_response("tv1qc", mono, the_date, lambda: api_tv1_qc(mono=mono, the_date=the_date))
+        return (qc.get("DefectRate") or {}).get("Pct")
     except Exception:  # Sheet chất lượng lỗi/chưa gán → để trống, không làm hỏng cả bảng
         return None
 
@@ -72,14 +73,12 @@ def _owe_inputs(owe: dict) -> tuple[float, float]:
     return float(sam) * float(qty), float(minutes) * float(workers)
 
 
-def _row(plan: dict, the_date: date, issue: Optional[dict] = None) -> dict:
+def _row(plan: dict, the_date: date) -> dict:
     from .tv import _api_tv1_impl, _cached_response
     mono = plan["MONo"]
     base = {"MONo": mono, "To": plan.get("LineNoOut"), "IsFlat": bool(plan.get("IsFlat")),
             "MaHang": plan.get("StyleNo"), "NhuCau": (plan.get("SoDonHang") or "").lstrip("#"),
-            "FirstHangDate": plan.get("FirstHangDate"),
-            "Issues": (issue or {}).get("Issue") or "",
-            "IssueBy": (issue or {}).get("UpdatedBy"), "IssueAt": (issue or {}).get("UpdatedAt")}
+            "FirstHangDate": plan.get("FirstHangDate")}
     try:
         tv1 = _cached_response("tv1", mono, the_date, lambda: _api_tv1_impl(mono, the_date))
     except Exception as exc:
@@ -111,11 +110,14 @@ def _row(plan: dict, the_date: date, issue: Optional[dict] = None) -> dict:
     }
 
 
-def build(the_date: date) -> dict:
+def compute(the_date: date) -> dict:
+    """Phần số liệu (nặng, được cache). Vấn đề chất lượng ghép sau bằng `attach_issues`."""
     plans = _plans_on(the_date)
-    issues = quality_issues(the_date)
-    with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as pool:
-        rows = list(pool.map(lambda p: _row(p, the_date, issues.get(p["MONo"])), plans))
+    if not plans:
+        rows: list[dict] = []
+    else:
+        with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(plans))) as pool:
+            rows = list(pool.map(lambda p: _row(p, the_date), plans))
 
     ok = [r for r in rows if "Error" not in r]
     sam_qty = sum(r.pop("_sam_qty") for r in ok)
@@ -147,3 +149,18 @@ def build(the_date: date) -> dict:
         "summary": summary,
         "rows": rows,
     }
+
+
+def attach_issues(data: dict, the_date: date) -> dict:
+    """Ghép "Vấn đề cần giải quyết" (đọc mới mỗi request — 1 query nhỏ) vào từng dòng."""
+    issues = quality_issues(the_date)
+    for r in data["rows"]:
+        it = issues.get(r["MONo"]) or {}
+        r["Issues"] = it.get("Issue") or ""
+        r["IssueBy"] = it.get("UpdatedBy")
+        r["IssueAt"] = it.get("UpdatedAt")
+    return data
+
+
+def build(the_date: date) -> dict:
+    return attach_issues(compute(the_date), the_date)

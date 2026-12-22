@@ -209,8 +209,12 @@ def page_overview(request: Request, date: Optional[date] = None):
 
 @router.get("/api/overview")
 def api_overview(the_date: date = Query(..., alias="date")):
-    from . import tv_overview
-    return _cached_response("overview", "*", the_date, lambda: tv_overview.build(the_date))
+    """Số liệu (nặng) cache + stale-while-revalidate; vấn đề chất lượng (nhẹ) đọc mới mỗi lần;
+    doanh thu CM Bravo8 qua API general-dept (cache riêng 10 phút, `cm_revenue`)."""
+    from . import cm_revenue, tv_overview
+    data = _stale_response("overview", "*", the_date, lambda: tv_overview.compute(the_date))
+    tv_overview.attach_issues(data, the_date)
+    return cm_revenue.attach(data, the_date)
 
 
 class QualityIssueIn(BaseModel):
@@ -223,7 +227,8 @@ class QualityIssueIn(BaseModel):
 def api_overview_issue(body: QualityIssueIn, request: Request):
     """Lưu "Vấn đề cần giải quyết" (chất lượng) của 1 dòng TV tổng cho 1 ngày.
 
-    TV không đăng nhập; có cookie thì ghi tên người sửa. Ghi xong middleware xoá cache TV.
+    TV không đăng nhập; có cookie thì ghi tên người sửa. Không xoá cache số liệu (middleware bỏ qua
+    đường dẫn này): vấn đề được ghép vào response lúc đọc nên hiện ngay mà TV tổng không phải tính lại.
     """
     if body.date > date.today():
         raise HTTPException(422, "Không nhập vấn đề cho ngày tương lai")
@@ -622,6 +627,38 @@ def _cached_response(kind: str, mono: str, the_date: date, compute) -> Any:
                 _RESP_LOCKS.clear()
             _RESP_CACHE[key] = (_time_mod.monotonic(), value)
     return copy.deepcopy(value)
+
+
+_STALE_MAX_SEC = 1800
+_refreshing: set[tuple] = set()
+
+
+def _stale_response(kind: str, mono: str, the_date: date, compute) -> Any:
+    """Như `_cached_response` nhưng hết hạn TTL vẫn trả bản cũ (≤ 30 phút) ngay lập tức và
+    tính lại ở luồng nền — màn hình tổng hợp không bao giờ phải chờ tính lại cả xưởng."""
+    key = (kind, mono, the_date)
+    ttl = _RESP_TTL_PAST_SEC if the_date < date.today() else _RESP_TTL_TODAY_SEC
+    hit = _RESP_CACHE.get(key)
+    if hit:
+        age = _time_mod.monotonic() - hit[0]
+        if age < ttl:
+            return copy.deepcopy(hit[1])
+        if age < _STALE_MAX_SEC:
+            with _resp_guard:
+                start = key not in _refreshing
+                _refreshing.add(key)
+            if start:
+                def _bg() -> None:
+                    try:
+                        _cached_response(kind, mono, the_date, compute)
+                    except Exception:   # lỗi nền: giữ bản cũ, lần sau thử lại
+                        pass
+                    finally:
+                        with _resp_guard:
+                            _refreshing.discard(key)
+                threading.Thread(target=_bg, daemon=True).start()
+            return copy.deepcopy(hit[1])
+    return _cached_response(kind, mono, the_date, compute)
 
 
 def _scan_count_for_cluster(

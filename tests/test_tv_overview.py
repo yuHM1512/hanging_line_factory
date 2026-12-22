@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import tv, tv_overview
+from app import cm_revenue, tv, tv_overview
 from app.main import app
 
 DAY = dt.date(2026, 12, 21)
@@ -57,7 +57,7 @@ TV1 = {
 
 
 def fake_cached(kind, mono, the_date, compute):
-    return TV1[mono]
+    return compute() if kind == "tv1qc" else TV1[mono]
 
 
 class OverviewBuildTests(unittest.TestCase):
@@ -119,7 +119,7 @@ class OverviewBuildTests(unittest.TestCase):
         def boom(kind, mono, the_date, compute):
             if mono == "flat:PL-1":
                 raise RuntimeError("sheet down")
-            return TV1[mono]
+            return fake_cached(kind, mono, the_date, compute)
         with patch.object(tv_overview, "quality_issues", return_value={}), \
              patch.object(tv, "api_tv_plans", return_value=PLANS), \
              patch.object(tv, "_cached_response", side_effect=boom), \
@@ -134,11 +134,33 @@ class OverviewApiTests(unittest.TestCase):
     def test_page_and_api(self):
         client = TestClient(app)
         self.assertEqual(client.get("/tv/overview?date=2026-12-21").status_code, 200)
-        with patch.object(tv_overview, "build", return_value={"rows": [], "summary": {}, "kpi": {}}) as b:
+        data = {"rows": [{"MONo": "#352847"}], "summary": {}, "kpi": {}}
+        issue = {"#352847": {"Issue": "Đầu lưng sole", "UpdatedBy": "tv", "UpdatedAt": "2026-12-21 10:00"}}
+        with patch.object(tv_overview, "compute", return_value=data) as c, \
+             patch.object(tv_overview, "quality_issues", return_value=issue), \
+             patch.object(cm_revenue, "cm_daily", return_value=None):
             res = client.get("/tv/api/overview?date=2026-12-21")
+            client.get("/tv/api/overview?date=2026-12-21")
         self.assertEqual(res.status_code, 200)
-        b.assert_called_once_with(DAY)
+        c.assert_called_once_with(DAY)                     # lần 2 lấy cache
+        self.assertEqual(res.json()["rows"][0]["Issues"], "Đầu lưng sole")
         self.assertEqual(client.get("/tv/api/overview").status_code, 422)
+
+    def test_stale_served_while_refreshing(self):
+        key = ("overview", "*", DAY)
+        tv._RESP_CACHE[key] = (tv._time_mod.monotonic() - tv._RESP_TTL_PAST_SEC - 5, {"v": "old"})
+        done = __import__("threading").Event()
+
+        def slow():
+            done.wait(2)
+            return {"v": "new"}
+        self.assertEqual(tv._stale_response("overview", "*", DAY, slow), {"v": "old"})   # không chờ
+        done.set()
+        for _ in range(50):
+            if tv._RESP_CACHE[key][1] == {"v": "new"}:
+                break
+            __import__("time").sleep(0.02)
+        self.assertEqual(tv._RESP_CACHE[key][1], {"v": "new"})
 
 
 class IssueApiTests(unittest.TestCase):
@@ -159,6 +181,11 @@ class IssueApiTests(unittest.TestCase):
         self.assertIn("INSERT", sql)
         self.assertEqual(params, ("Đầu lưng sole", "tv", "flat:PL-1", DAY, "flat:PL-1", DAY, "Đầu lưng sole", "tv"))
 
+    def test_save_keeps_number_cache(self):
+        tv._RESP_CACHE[("overview", "*", DAY)] = (tv._time_mod.monotonic(), {"rows": []})
+        self.assertEqual(self.put(mono="#352847", date="2026-12-21", issue="x").status_code, 200)
+        self.assertIn(("overview", "*", DAY), tv._RESP_CACHE)
+
     def test_empty_deletes(self):
         self.assertEqual(self.put(mono="#352847", date="2026-12-21", issue="   ").status_code, 200)
         self.assertTrue(self.calls[0][0].startswith("DELETE FROM app.tDailyQualityIssue"))
@@ -172,6 +199,50 @@ class IssueApiTests(unittest.TestCase):
     def test_issue_lookup_without_migration(self):
         with patch.object(tv.db, "query", side_effect=Exception("Invalid object name")):
             self.assertEqual(tv_overview.quality_issues(DAY), {})
+
+
+class CmRevenueTests(unittest.TestCase):
+    def data(self):
+        rows = [
+            {"MONo": "flat:PL-26-363372-SS27-003", "To": 2, "MaHang": "363372", "NhuCau": "PL-26-363372-SS27-003"},
+            {"MONo": "flat:PL-26-339716-SS27-003", "To": 6, "MaHang": "339716", "NhuCau": ""},
+            {"MONo": "flat:PL-26-351265-SS27-030", "To": 6, "MaHang": "351265", "NhuCau": ""},
+            {"MONo": "#999", "To": 9, "MaHang": "111111", "NhuCau": "", "Error": "x"},
+        ]
+        return {"rows": rows, "summary": {"CmActual": None}}
+
+    def test_matches_cluster_and_style(self):
+        cm = {"total_cm_usd": 2928.55, "latest_date": "2026-12-21", "rows": [
+            {"tokens": ["2", "8"], "ma_hang_rut_gon": "363372", "cm_usd": 1152.64},
+            {"tokens": ["6"], "ma_hang_rut_gon": "339716", "cm_usd": 335.012},
+            {"tokens": ["6"], "ma_hang_rut_gon": "351265", "cm_usd": 332.9},
+            {"tokens": ["1"], "ma_hang_rut_gon": "351265", "cm_usd": 1108.0},   # tổ 1 không có dòng TV
+        ]}
+        with patch.object(cm_revenue, "cm_daily", return_value=cm):
+            d = cm_revenue.attach(self.data(), DAY)
+        by = {r["MONo"]: r for r in d["rows"]}
+        self.assertEqual(by["flat:PL-26-363372-SS27-003"]["CmUsd"], 1152.64)
+        self.assertEqual(by["flat:PL-26-363372-SS27-003"]["CmGroup"], "2+8")
+        self.assertEqual(by["flat:PL-26-339716-SS27-003"]["CmUsd"], 335.01)
+        self.assertEqual(by["flat:PL-26-351265-SS27-030"]["CmUsd"], 332.9)
+        self.assertIsNone(by["#999"]["CmUsd"])
+        s = d["summary"]
+        self.assertEqual((s["CmActual"], s["CmStatus"], s["CmUnmatched"]), (2928.55, "ok", 1))
+
+    def test_status_when_missing(self):
+        with patch.object(cm_revenue, "cm_daily", return_value=None):
+            self.assertEqual(cm_revenue.attach(self.data(), DAY)["summary"]["CmStatus"], "unavailable")
+        with patch.object(cm_revenue, "cm_daily",
+                          return_value={"total_cm_usd": None, "latest_date": "2026-12-20", "rows": []}):
+            s = cm_revenue.attach(self.data(), DAY)["summary"]
+        self.assertEqual((s["CmStatus"], s["CmLatest"], s["CmActual"]), ("empty", "2026-12-20", None))
+
+    def test_not_configured_skips_network(self):
+        cm_revenue._cache.clear()
+        with patch.dict("os.environ", {"B8_COMPARE_API_URL": "", "B8_COMPARE_API_KEY": ""}), \
+             patch.object(cm_revenue.urllib.request, "urlopen", side_effect=AssertionError("network")):
+            self.assertIsNone(cm_revenue.cm_daily(DAY))
+        cm_revenue._cache.clear()
 
 
 if __name__ == "__main__":

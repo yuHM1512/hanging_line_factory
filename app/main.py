@@ -143,6 +143,8 @@ def startup_auto_sync() -> None:
 
 
 _SLOW_TV_MS = 2000
+# Ghi không ảnh hưởng số liệu đã cache (dữ liệu ghép vào response lúc đọc) → không xoá cache.
+_KEEP_CACHE_PATHS = {"/tv/api/overview/issue"}
 
 
 @app.middleware("http")
@@ -155,7 +157,8 @@ async def tv_timing_and_cache(request: Request, call_next):  # noqa: ANN001
     if path.startswith("/tv/api/") and ms > _SLOW_TV_MS:
         print(f"[slow] {path}?{request.url.query} {ms:.0f}ms"
               .encode("ascii", "replace").decode(), flush=True)
-    if request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400:
+    if (request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400
+            and path not in _KEEP_CACHE_PATHS):
         tv.clear_response_cache()
     return response
 
