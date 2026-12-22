@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import admin, auth, db, entry, tv, flat_line, flat_sheet, hanging_sheet, qlcl_output_api, b8_compare_push, quality_dashboard
+from . import admin, auth, db, entry, tv, flat_line, flat_sheet, hanging_sheet, qlcl_output_api, b8_compare_push, cm_revenue, quality_dashboard
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,7 @@ app.include_router(flat_sheet.router)
 app.include_router(hanging_sheet.router)
 app.include_router(qlcl_output_api.router)
 app.include_router(b8_compare_push.router)
+app.include_router(cm_revenue.router)
 app.include_router(quality_dashboard.router)
 
 
@@ -119,6 +120,7 @@ def startup_auto_sync() -> None:
     global _auto_sync_started, _output_sync_started, _sam_sync_started
     flat_sheet.start_sync()
     b8_compare_push.start_sync()
+    cm_revenue.start_sync()   # doanh thu CM Bravo8 mỗi sáng (TV tổng)
     if _AUTO_SYNC_ENABLED:
         with _auto_sync_lock:
             if not _auto_sync_started:

@@ -240,9 +240,75 @@ class CmRevenueTests(unittest.TestCase):
     def test_not_configured_skips_network(self):
         cm_revenue._cache.clear()
         with patch.dict("os.environ", {"B8_COMPARE_API_URL": "", "B8_COMPARE_API_KEY": ""}), \
+             patch.object(cm_revenue, "stored", return_value=None), \
              patch.object(cm_revenue.urllib.request, "urlopen", side_effect=AssertionError("network")):
             self.assertIsNone(cm_revenue.cm_daily(DAY))
         cm_revenue._cache.clear()
+
+
+API_DAY = {"date": "2026-12-21", "latest_date": "2026-12-21", "total_cm_usd": 1487.65, "rows": [
+    {"to": "2/2,8/2", "tokens": ["2", "8"], "ma_hang": "TMBDES-363372", "ma_hang_rut_gon": "363372",
+     "cm_usd": 1152.64, "san_luong": 320.0},
+    {"to": "6/2", "tokens": ["6"], "ma_hang": "TMBDES-339716", "ma_hang_rut_gon": "339716",
+     "cm_usd": 335.01, "san_luong": 102.0},
+]}
+
+
+class CmStoreSyncTests(unittest.TestCase):
+    def setUp(self):
+        cm_revenue._cache.clear()
+        self.addCleanup(cm_revenue._cache.clear)
+
+    def test_save_replaces_day_in_one_transaction(self):
+        calls = []
+        with patch.object(cm_revenue.db, "execute", side_effect=lambda sql, params=None: calls.append((sql, params)) or 1), \
+             patch.object(cm_revenue.db, "query", side_effect=AssertionError("write via db.query")):
+            self.assertEqual(cm_revenue.save(API_DAY), 2)
+            self.assertEqual(cm_revenue.save({"date": "2026-12-22", "rows": []}), 0)   # ngày trống: giữ nguyên
+        sql, params = calls[0]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("BEGIN TRAN", sql)
+        self.assertIn("DELETE FROM app.tDailyCmRevenue WHERE ShtDate = ?", sql)
+        self.assertEqual(sql.count("(?, ?, ?, ?, ?, ?, ?)"), 2)
+        self.assertEqual(params[:8], ["2026-12-21", "2026-12-21", "2/2,8/2", "2,8", "TMBDES-363372", "363372", 1152.64, 320.0])
+
+    def test_stored_maps_rows(self):
+        rows = [{"ToRaw": "2/2,8/2", "Tokens": "2,8", "MaHang": "TMBDES-363372", "MaHangRutGon": "363372",
+                 "CmUsd": 1152.64, "SanLuong": 320, "Latest": "2026-12-21"}]
+        with patch.object(cm_revenue.db, "query", return_value=rows):
+            d = cm_revenue.stored(DAY)
+        self.assertEqual(d["rows"][0]["tokens"], ["2", "8"])
+        self.assertEqual((d["total_cm_usd"], d["latest_date"], d["source"]), (1152.64, "2026-12-21", "db"))
+        with patch.object(cm_revenue.db, "query", side_effect=Exception("Invalid object name")):
+            self.assertIsNone(cm_revenue.stored(DAY))
+
+    def test_cm_daily_prefers_db_then_live_and_saves(self):
+        with patch.object(cm_revenue, "stored", return_value={"rows": [], "source": "db"}), \
+             patch.object(cm_revenue, "_fetch", side_effect=AssertionError("no network")):
+            self.assertEqual(cm_revenue.cm_daily(DAY)["source"], "db")
+        with patch.object(cm_revenue, "stored", return_value=None), \
+             patch.object(cm_revenue, "_fetch", return_value=API_DAY) as f, \
+             patch.object(cm_revenue, "save", return_value=2) as sv:
+            self.assertEqual(cm_revenue.cm_daily(DAY)["total_cm_usd"], 1487.65)
+            cm_revenue.cm_daily(DAY)                       # lần 2: cache, không gọi lại
+        f.assert_called_once_with(DAY)
+        sv.assert_called_once_with(API_DAY)
+
+    def test_sync_now_latest_plus_lookback(self):
+        fetched = []
+
+        def fake_fetch(d, raise_errors=False):
+            fetched.append(d)
+            if d is None:
+                return API_DAY
+            return {"date": d.isoformat(), "rows": [API_DAY["rows"][0]] if d == dt.date(2026, 12, 20) else []}
+        with patch.object(cm_revenue, "_fetch", side_effect=fake_fetch), \
+             patch.object(cm_revenue, "save", side_effect=lambda p: len(p["rows"])), \
+             patch.object(cm_revenue, "SYNC_LOOKBACK_DAYS", 2):
+            res = cm_revenue.sync_now()
+        self.assertEqual(fetched, [None, dt.date(2026, 12, 20), dt.date(2026, 12, 19)])
+        self.assertEqual(res, {"status": "ok", "latest_date": "2026-12-21",
+                               "saved": {"2026-12-21": 2, "2026-12-20": 1}})
 
 
 if __name__ == "__main__":
