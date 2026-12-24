@@ -165,6 +165,7 @@ def sync_now() -> dict:
             saved[d.isoformat()] = save(data)
     with _lock:
         _cache.clear()
+        _price_cache.clear()
     return {"status": "ok", "latest_date": latest["date"], "saved": saved}
 
 
@@ -250,27 +251,100 @@ def _style_key(*values: Any) -> str:
     return " ".join(re.sub(r"\s+", "", str(v or "")).upper() for v in values)
 
 
+PRICE_LOOKBACK_DAYS = 14
+_price_cache: dict[date, tuple[float, list[dict]]] = {}
+
+
+def prior_prices(the_date: date) -> list[dict]:
+    """Đơn giá CM (USD/SP = CmUsd / SanLuong) các ngày trước `the_date` (≤ PRICE_LOOKBACK_DAYS), mới nhất trước."""
+    now = time.monotonic()
+    hit = _price_cache.get(the_date)
+    if hit and now - hit[0] < _TTL_OK_SEC:
+        return hit[1]
+    try:
+        rows = db.query(
+            "SELECT CONVERT(varchar(10), ShtDate, 120) AS D, Tokens, MaHangRutGon, "
+            "SUM(CmUsd) AS Cm, SUM(SanLuong) AS Sl FROM app.tDailyCmRevenue "
+            "WHERE ShtDate < ? AND ShtDate >= ? AND SanLuong > 0 "
+            "GROUP BY ShtDate, Tokens, MaHangRutGon ORDER BY ShtDate DESC",
+            (the_date, the_date - timedelta(days=PRICE_LOOKBACK_DAYS)))
+    except Exception:
+        rows = []
+    out = [{"date": r["D"], "tokens": [t for t in (r["Tokens"] or "").split(",") if t],
+            "style": str(r["MaHangRutGon"] or "").strip().upper(),
+            "price": float(r["Cm"] or 0) / float(r["Sl"])} for r in rows if r["Sl"]]
+    with _lock:
+        if len(_price_cache) > 60:
+            _price_cache.clear()
+        _price_cache[the_date] = (now, out)
+    return out
+
+
+def _estimate(rows: list[dict], summary: dict, the_date: date) -> bool:
+    """Bravo chưa có số ngày này → CM ước tính = SL ra chuyền × đơn giá ngày gần nhất cùng tổ + mã hàng.
+
+    Tổ đổi sang mã mới (chưa có giá trước đó) → để trống (CmNewStyle). Mỗi cụm × mã chỉ gán 1 dòng TV
+    (tổ nhỏ nhất) như khi ghép số thật. Trả False nếu không có đơn giá nào để ước tính.
+    """
+    prices = prior_prices(the_date)
+    if not prices:
+        return False
+    used: set[tuple] = set()
+    total, dates = 0.0, set()
+    for r in sorted(rows, key=lambda r: (r.get("To") is None, r.get("To") or 0)):
+        if r.get("Error") or r.get("To") is None:
+            continue
+        key = _style_key(r.get("MaHang"), r.get("NhuCau"), r.get("MONo"))
+        p = next((p for p in prices if str(r["To"]) in p["tokens"] and p["style"] and p["style"] in key), None)
+        if p is None:
+            r["CmNewStyle"] = True
+            continue
+        ident = (tuple(p["tokens"]), p["style"])
+        if ident in used:
+            continue
+        used.add(ident)
+        r["CmEstimated"] = True
+        r["CmPriceDate"] = p["date"]
+        r["CmPrice"] = round(p["price"], 3)
+        if len(p["tokens"]) > 1:
+            r["CmGroup"] = "+".join(p["tokens"])
+        if r.get("Actual"):
+            r["CmUsd"] = round(p["price"] * r["Actual"], 2)
+            total += r["CmUsd"]
+        dates.add(p["date"])
+    summary["CmActual"] = round(total, 2)
+    summary["CmStatus"] = "estimate"
+    summary["CmPriceDate"] = max(dates) if dates else None
+    return True
+
+
 def attach(data: dict, the_date: date) -> dict:
     """Ghép CM vào từng dòng TV tổng (theo tổ ∈ cụm + mã hàng) và tổng xưởng.
 
     1 dòng Bravo (cụm × mã hàng) chỉ gán cho 1 dòng TV (tổ nhỏ nhất khớp) để không cộng trùng;
     cụm nhiều tổ ghi chú "Cụm 2+8". Tổng xưởng = tổng Bravo (kể cả dòng không ghép được).
+    Bravo chưa nhập ngày này → ước tính theo đơn giá ngày trước (`_estimate`).
     """
     cm = cm_daily(the_date)
     rows = data["rows"]
     for r in rows:
         r["CmUsd"] = None
         r["CmGroup"] = None
+        r["CmEstimated"] = False
+        r["CmNewStyle"] = False
+        r["CmPriceDate"] = None
+        r["CmPrice"] = None
     summary = data["summary"]
     summary["CmActual"] = None
-    summary["CmLatest"] = None
+    summary["CmLatest"] = cm.get("latest_date") if cm else None
     summary["CmUnmatched"] = 0
-    if cm is None:
-        summary["CmStatus"] = "unavailable"   # chưa cấu hình / API lỗi
+    summary["CmPriceDate"] = None
+    if not (cm and cm.get("rows")):
+        if not _estimate(rows, summary, the_date):
+            summary["CmStatus"] = "unavailable" if cm is None else "empty"   # empty: Bravo chưa nhập ngày này
         return data
-    summary["CmLatest"] = cm.get("latest_date")
     summary["CmActual"] = cm.get("total_cm_usd")
-    summary["CmStatus"] = "ok" if cm.get("rows") else "empty"   # empty: Bravo chưa nhập ngày này
+    summary["CmStatus"] = "ok"
 
     ordered = sorted(rows, key=lambda r: (r.get("To") is None, r.get("To") or 0))
     for b in cm.get("rows") or []:

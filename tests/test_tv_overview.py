@@ -230,12 +230,52 @@ class CmRevenueTests(unittest.TestCase):
         self.assertEqual((s["CmActual"], s["CmStatus"], s["CmUnmatched"]), (2928.55, "ok", 1))
 
     def test_status_when_missing(self):
+        self.enterContext(patch.object(cm_revenue, "prior_prices", return_value=[]))
         with patch.object(cm_revenue, "cm_daily", return_value=None):
             self.assertEqual(cm_revenue.attach(self.data(), DAY)["summary"]["CmStatus"], "unavailable")
         with patch.object(cm_revenue, "cm_daily",
                           return_value={"total_cm_usd": None, "latest_date": "2026-12-20", "rows": []}):
             s = cm_revenue.attach(self.data(), DAY)["summary"]
         self.assertEqual((s["CmStatus"], s["CmLatest"], s["CmActual"]), ("empty", "2026-12-20", None))
+
+    def test_estimate_from_prior_price_when_bravo_empty(self):
+        data = self.data()
+        data["rows"][0]["Actual"] = 100          # tổ 2, mã 363372: có giá ngày trước
+        data["rows"][1]["Actual"] = 50           # tổ 6, mã 339716: có giá
+        data["rows"][2]["Actual"] = 40           # tổ 6, mã 351265: mã mới với tổ 6 → trống
+        prices = [
+            {"date": "2026-12-21", "tokens": ["2", "8"], "style": "363372", "price": 3.6},
+            {"date": "2026-12-19", "tokens": ["6"], "style": "339716", "price": 3.2},
+            {"date": "2026-12-18", "tokens": ["6"], "style": "339716", "price": 9.9},   # cũ hơn: bỏ qua
+            {"date": "2026-12-21", "tokens": ["1"], "style": "351265", "price": 2.0},   # tổ khác
+        ]
+        with patch.object(cm_revenue, "cm_daily",
+                          return_value={"total_cm_usd": None, "latest_date": "2026-12-21", "rows": []}), \
+             patch.object(cm_revenue, "prior_prices", return_value=prices):
+            d = cm_revenue.attach(data, DAY)
+        by = {r["MONo"]: r for r in d["rows"]}
+        a, b, c = (by["flat:PL-26-363372-SS27-003"], by["flat:PL-26-339716-SS27-003"],
+                   by["flat:PL-26-351265-SS27-030"])
+        self.assertEqual((a["CmUsd"], a["CmEstimated"], a["CmGroup"], a["CmPriceDate"]), (360.0, True, "2+8", "2026-12-21"))
+        self.assertEqual((b["CmUsd"], b["CmPriceDate"]), (160.0, "2026-12-19"))
+        self.assertEqual((c["CmUsd"], c["CmNewStyle"]), (None, True))
+        s = d["summary"]
+        self.assertEqual((s["CmActual"], s["CmStatus"], s["CmPriceDate"]), (520.0, "estimate", "2026-12-21"))
+
+    def test_no_prior_price_keeps_empty_status(self):
+        with patch.object(cm_revenue, "cm_daily",
+                          return_value={"total_cm_usd": None, "latest_date": "2026-12-20", "rows": []}), \
+             patch.object(cm_revenue, "prior_prices", return_value=[]):
+            self.assertEqual(cm_revenue.attach(self.data(), DAY)["summary"]["CmStatus"], "empty")
+
+    def test_prior_prices_unit_price(self):
+        rows = [{"D": "2026-12-21", "Tokens": "2,8", "MaHangRutGon": "363372", "Cm": 1152.64, "Sl": 320}]
+        cm_revenue._price_cache.clear()
+        with patch.object(cm_revenue.db, "query", return_value=rows) as q:
+            p = cm_revenue.prior_prices(DAY)
+        cm_revenue._price_cache.clear()
+        self.assertEqual((p[0]["tokens"], p[0]["style"], round(p[0]["price"], 3)), (["2", "8"], "363372", 3.602))
+        self.assertIn("ShtDate < ?", q.call_args[0][0])
 
     def test_not_configured_skips_network(self):
         cm_revenue._cache.clear()

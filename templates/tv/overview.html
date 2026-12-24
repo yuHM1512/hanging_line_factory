@@ -236,9 +236,17 @@ function row(r, kpi) {
        + `<td class="num">${ddmm(r.FirstHangDate)}</td><td class="num" style="color:var(--fail-ink)">${fmtN(r.Target)}</td>`
        + `<td class="num">${fmtN(r.Actual)}</td><td class="num ${ns}">${fmtP(r.NsPct)}</td>`
        + `<td class="num ${endl}">${fmtP(r.EndlinePct)}</td><td class="num ${owe}">${fmtP(r.OwePct)}</td>`
-       + (r.CmUsd == null ? '<td class="num muted">—</td>'
-                          : `<td class="num cm">$${fmtN(Math.round(r.CmUsd))}${r.CmGroup ? `<small>Cụm ${esc(r.CmGroup)}</small>` : ''}</td>`)
+       + cmCell(r)
        + `${issues}</tr>`;
+}
+
+// CM theo dòng: số Bravo thật, hoặc ước tính "~$" = SL × đơn giá ngày trước (tổ đổi mã mới → trống).
+function cmCell(r) {
+  if (r.CmNewStyle) return '<td class="num muted">—<small>Mã mới, chưa có giá</small></td>';
+  if (r.CmUsd == null) return '<td class="num muted">—</td>';
+  const note = [r.CmGroup ? `Cụm ${esc(r.CmGroup)}` : '',
+                r.CmEstimated ? `Ước tính · giá ${ddmm(r.CmPriceDate)}` : ''].filter(Boolean).join(' · ');
+  return `<td class="num cm">${r.CmEstimated ? '~' : ''}$${fmtN(Math.round(r.CmUsd))}${note ? `<small>${note}</small>` : ''}</td>`;
 }
 
 let lastData = null;
@@ -261,9 +269,12 @@ function render(d) {
   // Doanh thu CM (USD) từ Bravo8 — thường nhập trễ 1 ngày.
   const cmOk = s.CmActual != null;
   $('t-cm').classList.toggle('pending', !cmOk);
-  $('t-cm').textContent = cmOk ? '$' + fmtN(Math.round(s.CmActual))
+  const cmEst = s.CmStatus === 'estimate';
+  $('t-cm').textContent = cmOk ? (cmEst ? '~$' : '$') + fmtN(Math.round(s.CmActual))
     : s.CmStatus === 'empty' ? 'Bravo chưa nhập ngày này' : 'Chờ dữ liệu doanh thu';
-  $('t-cm-s').textContent = cmOk
+  $('t-cm-s').textContent = cmEst
+    ? `Ước tính: SL × đơn giá ngày trước${s.CmPriceDate ? ` (${ddmm(s.CmPriceDate)})` : ''} · Bravo chưa nhập`
+    : cmOk
     ? 'Bravo8 · USD' + (s.CmUnmatched ? ` · ${s.CmUnmatched} dòng chưa ghép tổ` : '')
     : s.CmStatus === 'empty' && s.CmLatest ? `Số mới nhất: ${ddmm(s.CmLatest)}`
     : s.CmStatus === 'unavailable' ? 'Chưa kết nối API doanh thu' : '';
