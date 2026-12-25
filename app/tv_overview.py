@@ -88,7 +88,8 @@ def _row(plan: dict, the_date: date) -> dict:
     day = st.get("DayQty") or {}
     workers_plan = owe.get("WorkersPlan") or h.get("Workers")
     workers_actual = owe.get("WorkersActual")
-    workers = workers_actual or workers_plan or (owe.get("Calc") or {}).get("Workers")
+    # Cột LĐ = biên chế; LĐ thực tế (nhập trên TV-1) chỉ vào OWE (qua Calc) và cột Vắng.
+    workers = workers_plan or (owe.get("Calc") or {}).get("Workers")
     sam_qty, min_workers = _owe_inputs(owe)
     return {
         **base,

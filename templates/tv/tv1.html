@@ -401,9 +401,8 @@ function render(d) {
   document.getElementById('h-style').textContent = 'Style ' + (h.StyleNo || '—');
   document.getElementById('h-style-wrap').title = 'Style ' + (h.StyleNo || '');
   document.getElementById('h-workers').textContent = h.Workers || '—';
-  // LĐ thực tế (nhập ở nút lao động) nếu có, không thì LĐ định biên.
-  const owe0 = (d.stats && d.stats.OWE) || {};
-  document.getElementById('h-workers2').textContent = owe0.WorkersActual || h.Workers || '—';
+  // Luôn hiện LĐ biên chế; LĐ thực tế (nút lao động) chỉ dùng để tính OWE, không thay số này.
+  document.getElementById('h-workers2').textContent = h.Workers || '—';
   document.getElementById('h-demand').innerHTML = demandHtml(h.MaDonKH);
   document.getElementById('h-demand').title = h.MaDonKH || '';
   const latestDemand = h.LatestDemand || h.MaDonKH || '—';

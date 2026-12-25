@@ -86,7 +86,7 @@ class OverviewBuildTests(unittest.TestCase):
         issues = {"#352847": {"PlanKey": "#352847", "Issue": "Vắt sổ sườn lệch", "UpdatedBy": "tv",
                               "UpdatedAt": "2026-12-21 10:00"}}
         r = next(r for r in self.build(issues)["rows"] if r["MONo"] == "#352847")
-        self.assertEqual(r["Workers"], 27)
+        self.assertEqual((r["Workers"], r["Absent"]), (30, 3))   # biên chế; thực tế chỉ vào Vắng/OWE
         self.assertEqual(r["Absent"], 3)
         self.assertEqual((r["Target"], r["Actual"], r["NsPct"]), (500, 400, 80.0))
         self.assertEqual(r["EndlinePct"], 4.0)
@@ -104,7 +104,7 @@ class OverviewBuildTests(unittest.TestCase):
 
     def test_summary_weighted(self):
         s = self.build()["summary"]
-        self.assertEqual(s["Workers"], 27 + 42 + 47)
+        self.assertEqual(s["Workers"], 30 + 42 + 47)
         # Tỉ lệ đạt chỉ trên dòng có mục tiêu: (400 + 102) / (500 + 100)
         self.assertEqual(s["AchievePct"], 83.7)
         self.assertEqual(s["ActualAll"], 822)
@@ -127,7 +127,7 @@ class OverviewBuildTests(unittest.TestCase):
             d = tv_overview.build(DAY)
         err = next(r for r in d["rows"] if r["MONo"] == "flat:PL-1")
         self.assertEqual(err["Error"], "sheet down")
-        self.assertEqual(d["summary"]["Workers"], 27 + 47)
+        self.assertEqual(d["summary"]["Workers"], 30 + 47)
 
 
 class OverviewApiTests(unittest.TestCase):
